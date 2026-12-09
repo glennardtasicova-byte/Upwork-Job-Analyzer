@@ -1,0 +1,112 @@
+export type GeminiModelId = string;
+
+export interface ServerModelConfig {
+  analysisModel: string;
+  rankingModel: string;
+  source: 'env' | 'default';
+  thinkingLabel: string;
+}
+
+export type JobStatus = 'Pending' | 'Analyzing...' | 'Analyzed' | 'Applied' | 'Skipped';
+
+export type JobVerdict =
+  | 'STRONG FIT — APPLY'
+  | 'BORDERLINE — CONSIDER'
+  | 'SKIP — DO NOT APPLY';
+
+export type PriorityTier =
+  | 'P1 — APPLY FIRST (Must Bid)'
+  | 'P2 — STRONG BACKUP'
+  | 'P3 — OPTIONAL (Only if Extra Connects)'
+  | 'DO NOT APPLY (Save Connects)';
+
+export interface SubScores {
+  technicalFit: number;
+  winProbability: number;
+  connectsROI: number;
+  scopeClarity: number;
+}
+
+export interface JobAnalysis {
+  verdict: JobVerdict;
+  overallScore: number;
+  subScores: SubScores;
+  executiveSummary: string;
+  matchedProof: string[];
+  gapsAndTraps: string[];
+  redFlags: string[];
+  implementationBlueprint: string[];
+  bidStrategy: {
+    suggestedRateOrPrice: string;
+    connectsRecommendation: string;
+    clarifyingQuestions: string[];
+  };
+  tailoredProposal: string;
+  analyzedAt: string;
+  modelUsed: GeminiModelId;
+}
+
+export interface JobRow {
+  id: string;
+  title: string;
+  description: string;
+  url: string;
+  budget: string;
+  clientNotes: string;
+  status: JobStatus;
+  createdAt: string;
+  analysis?: JobAnalysis;
+  errorMessage?: string;
+}
+
+export interface PriorityRankedItem {
+  jobId: string;
+  rank: number;
+  tier: PriorityTier;
+  headToHeadRationale: string;
+  connectsAction: string;
+  keyLeveragePoint: string;
+}
+
+export interface PriorityRankingResult {
+  generatedAt: string;
+  modelUsed: GeminiModelId;
+  connectsAllocationPlan: {
+    recommendedApplyCount: number;
+    totalEvaluated: number;
+    estimatedConnectsStrategy: string;
+    executiveOverview: string;
+  };
+  rankedJobs: PriorityRankedItem[];
+}
+
+export interface PortfolioSystem {
+  id: string;
+  code: string;
+  name: string;
+  summary: string;
+  stack: string;
+  proofImpact: string;
+}
+
+export interface CandidateProfile {
+  name: string;
+  headline: string;
+  targetRate: string;
+  upworkStatus: string;
+  engineeringBackground: string;
+  coreTechStack: string;
+  portfolioUrl: string;
+  complianceRule: string;
+  evaluationRubricNotes: string;
+  liveSystems: PortfolioSystem[];
+}
+
+export interface KpiStats {
+  total: number;
+  analyzed: number;
+  p1MustApply: number;
+  skipSaved: number;
+  applied: number;
+  pending: number;
+}

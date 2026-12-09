@@ -1,0 +1,330 @@
+import type {
+  GeminiModelId,
+  JobAnalysis,
+  JobRow,
+  JobStatus,
+  JobVerdict,
+  KpiStats,
+  PriorityRankedItem,
+  PriorityRankingResult,
+  PriorityTier,
+} from '../types/jobs';
+
+export const ALLOWED_MODELS: GeminiModelId[] = ['gemini-2.5-pro', 'gemini-2.5-flash'];
+
+export const VALID_VERDICTS: JobVerdict[] = [
+  'STRONG FIT — APPLY',
+  'BORDERLINE — CONSIDER',
+  'SKIP — DO NOT APPLY',
+];
+
+export const VALID_TIERS: PriorityTier[] = [
+  'P1 — APPLY FIRST (Must Bid)',
+  'P2 — STRONG BACKUP',
+  'P3 — OPTIONAL (Only if Extra Connects)',
+  'DO NOT APPLY (Save Connects)',
+];
+
+/**
+ * Validates external URLs to strictly permit http/https protocols and block javascript:/data: XSS schemes.
+ */
+export function sanitizeExternalUrl(rawUrl: string | undefined | null): string | null {
+  if (!rawUrl || typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+
+  const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+export function clampScore(value: unknown): number {
+  const num = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(num)) return 0;
+  return Math.max(0, Math.min(100, Math.round(num)));
+}
+
+export function countWords(text: string | undefined | null): number {
+  if (!text) return 0;
+  const cleaned = text.trim();
+  if (!cleaned) return 0;
+  return cleaned.split(/\s+/).length;
+}
+
+export interface UpworkComplianceResult {
+  isCompliant: boolean;
+  warnings: string[];
+}
+
+/**
+ * Checks a generated Upwork proposal for prohibited off-platform contact details
+ * (personal email addresses, phone numbers, WhatsApp/Telegram/Skype handles).
+ */
+export function checkUpworkCompliance(proposal: string): UpworkComplianceResult {
+  const warnings: string[] = [];
+  if (!proposal) {
+    return { isCompliant: true, warnings };
+  }
+
+  // Email check
+  if (/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/.test(proposal)) {
+    warnings.push('Contains an email address (violates Upwork ToS before contract)');
+  }
+
+  // Phone number check (7+ digits separated by spaces/dashes/parens)
+  if (/(?:\+?\d{1,3}[\s.-]?)?(?:\(?\d{3}\)?[\s.-]?)\d{3}[\s.-]?\d{4}/.test(proposal)) {
+    warnings.push('Contains a phone number (violates Upwork ToS before contract)');
+  }
+
+  // Off-platform messaging apps
+  if (/\b(whatsapp|telegram|viber|skype|signal|calendly\.com|zoom\.us)\b/i.test(proposal)) {
+    warnings.push('References off-platform messaging/scheduling contact');
+  }
+
+  return {
+    isCompliant: warnings.length === 0,
+    warnings,
+  };
+}
+
+export function normalizeVerdict(raw: unknown): JobVerdict {
+  if (typeof raw === 'string') {
+    const upper = raw.toUpperCase();
+    if (upper.includes('STRONG')) return 'STRONG FIT — APPLY';
+    if (upper.includes('BORDERLINE') || upper.includes('CONSIDER')) return 'BORDERLINE — CONSIDER';
+    if (upper.includes('SKIP') || upper.includes('DO NOT')) return 'SKIP — DO NOT APPLY';
+  }
+  return 'BORDERLINE — CONSIDER';
+}
+
+export function normalizePriorityTier(raw: unknown): PriorityTier {
+  if (typeof raw === 'string') {
+    const upper = raw.toUpperCase();
+    if (upper.includes('P1') || upper.includes('APPLY FIRST') || upper.includes('MUST BID')) {
+      return 'P1 — APPLY FIRST (Must Bid)';
+    }
+    if (upper.includes('P2') || upper.includes('BACKUP')) {
+      return 'P2 — STRONG BACKUP';
+    }
+    if (upper.includes('P3') || upper.includes('OPTIONAL')) {
+      return 'P3 — OPTIONAL (Only if Extra Connects)';
+    }
+    if (upper.includes('DO NOT') || upper.includes('SKIP') || upper.includes('SAVE CONNECTS')) {
+      return 'DO NOT APPLY (Save Connects)';
+    }
+  }
+  return 'P3 — OPTIONAL (Only if Extra Connects)';
+}
+
+function toStringArray(val: unknown): string[] {
+  if (!Array.isArray(val)) {
+    if (typeof val === 'string' && val.trim()) return [val.trim()];
+    return [];
+  }
+  return val
+    .map((item) => (typeof item === 'string' ? item.trim() : String(item ?? '').trim()))
+    .filter(Boolean);
+}
+
+export function normalizeJobAnalysis(
+  raw: Record<string, unknown>,
+  modelUsed: GeminiModelId
+): JobAnalysis {
+  const rawSub = (raw.subScores as Record<string, unknown>) || {};
+  const rawBid = (raw.bidStrategy as Record<string, unknown>) || {};
+
+  return {
+    verdict: normalizeVerdict(raw.verdict),
+    overallScore: clampScore(raw.overallScore),
+    subScores: {
+      technicalFit: clampScore(rawSub.technicalFit ?? raw.technicalFit),
+      winProbability: clampScore(rawSub.winProbability ?? raw.winProbability),
+      connectsROI: clampScore(rawSub.connectsROI ?? raw.connectsROI),
+      scopeClarity: clampScore(rawSub.scopeClarity ?? raw.scopeClarity),
+    },
+    executiveSummary:
+      typeof raw.executiveSummary === 'string' && raw.executiveSummary.trim()
+        ? raw.executiveSummary.trim()
+        : 'No executive summary returned.',
+    matchedProof: toStringArray(raw.matchedProof),
+    gapsAndTraps: toStringArray(raw.gapsAndTraps),
+    redFlags: toStringArray(raw.redFlags),
+    implementationBlueprint: toStringArray(raw.implementationBlueprint),
+    bidStrategy: {
+      suggestedRateOrPrice:
+        typeof rawBid.suggestedRateOrPrice === 'string' && rawBid.suggestedRateOrPrice.trim()
+          ? rawBid.suggestedRateOrPrice.trim()
+          : 'Confirm scope before finalizing rate',
+      connectsRecommendation:
+        typeof rawBid.connectsRecommendation === 'string' && rawBid.connectsRecommendation.trim()
+          ? rawBid.connectsRecommendation.trim()
+          : 'Evaluate carefully before spending Connects',
+      clarifyingQuestions: toStringArray(rawBid.clarifyingQuestions),
+    },
+    tailoredProposal:
+      typeof raw.tailoredProposal === 'string' ? raw.tailoredProposal.trim() : '',
+    analyzedAt: new Date().toISOString(),
+    modelUsed,
+  };
+}
+
+export function normalizePriorityRanking(
+  raw: Record<string, unknown>,
+  analyzedJobs: JobRow[],
+  modelUsed: GeminiModelId
+): PriorityRankingResult {
+  const validIds = new Set(analyzedJobs.map((j) => j.id));
+  const rawList = Array.isArray(raw.rankedJobs) ? (raw.rankedJobs as Record<string, unknown>[]) : [];
+
+  const seen = new Set<string>();
+  const normalizedItems: PriorityRankedItem[] = [];
+
+  for (const item of rawList) {
+    const jobId = typeof item.jobId === 'string' ? item.jobId : '';
+    if (!jobId || !validIds.has(jobId) || seen.has(jobId)) continue;
+    seen.add(jobId);
+    normalizedItems.push({
+      jobId,
+      rank: normalizedItems.length + 1,
+      tier: normalizePriorityTier(item.tier),
+      headToHeadRationale:
+        typeof item.headToHeadRationale === 'string' && item.headToHeadRationale.trim()
+          ? item.headToHeadRationale.trim()
+          : 'Ranked based on overall score, win probability, and portfolio alignment.',
+      connectsAction:
+        typeof item.connectsAction === 'string' && item.connectsAction.trim()
+          ? item.connectsAction.trim()
+          : 'Review before spending Connects',
+      keyLeveragePoint:
+        typeof item.keyLeveragePoint === 'string' && item.keyLeveragePoint.trim()
+          ? item.keyLeveragePoint.trim()
+          : 'Portfolio alignment',
+    });
+  }
+
+  // Ensure any analyzed job omitted by the model is appended cleanly in descending score order
+  const missing = analyzedJobs
+    .filter((j) => !seen.has(j.id))
+    .sort((a, b) => (b.analysis?.overallScore ?? 0) - (a.analysis?.overallScore ?? 0));
+
+  for (const job of missing) {
+    const verdict = job.analysis?.verdict;
+    const fallbackTier: PriorityTier =
+      verdict === 'SKIP — DO NOT APPLY'
+        ? 'DO NOT APPLY (Save Connects)'
+        : (job.analysis?.overallScore ?? 0) >= 80
+          ? 'P2 — STRONG BACKUP'
+          : 'P3 — OPTIONAL (Only if Extra Connects)';
+
+    normalizedItems.push({
+      jobId: job.id,
+      rank: normalizedItems.length + 1,
+      tier: fallbackTier,
+      headToHeadRationale:
+        job.analysis?.executiveSummary ?? 'Appended from analyzed jobs based on overall score.',
+      connectsAction: job.analysis?.bidStrategy.connectsRecommendation ?? 'Review Connects ROI',
+      keyLeveragePoint: job.analysis?.matchedProof[0] ?? 'General technical match',
+    });
+  }
+
+  const rawPlan = (raw.connectsAllocationPlan as Record<string, unknown>) || {};
+  const recommendedCount =
+    typeof rawPlan.recommendedApplyCount === 'number' && Number.isFinite(rawPlan.recommendedApplyCount)
+      ? Math.max(0, Math.min(normalizedItems.length, Math.round(rawPlan.recommendedApplyCount)))
+      : normalizedItems.filter(
+          (i) => i.tier === 'P1 — APPLY FIRST (Must Bid)' || i.tier === 'P2 — STRONG BACKUP'
+        ).length;
+
+  return {
+    generatedAt: new Date().toISOString(),
+    modelUsed,
+    connectsAllocationPlan: {
+      recommendedApplyCount: recommendedCount,
+      totalEvaluated: normalizedItems.length,
+      estimatedConnectsStrategy:
+        typeof rawPlan.estimatedConnectsStrategy === 'string' &&
+        rawPlan.estimatedConnectsStrategy.trim()
+          ? rawPlan.estimatedConnectsStrategy.trim()
+          : `Prioritize the top ${recommendedCount} job(s) and conserve Connects on low-fit listings.`,
+      executiveOverview:
+        typeof rawPlan.executiveOverview === 'string' && rawPlan.executiveOverview.trim()
+          ? rawPlan.executiveOverview.trim()
+          : 'Head-to-head ranking completed across all analyzed opportunities.',
+    },
+    rankedJobs: normalizedItems,
+  };
+}
+
+export function computeKpiStats(
+  jobs: JobRow[],
+  ranking: PriorityRankingResult | null
+): KpiStats {
+  const total = jobs.length;
+  const analyzed = jobs.filter((j) => Boolean(j.analysis)).length;
+  const applied = jobs.filter((j) => j.status === 'Applied').length;
+  const pending = jobs.filter((j) => j.status === 'Pending').length;
+
+  const jobMap = new Map(jobs.map((j) => [j.id, j]));
+  const rankedP1Ids = new Set(
+    (ranking?.rankedJobs ?? [])
+      .filter((r) => r.tier === 'P1 — APPLY FIRST (Must Bid)' && jobMap.has(r.jobId))
+      .map((r) => r.jobId)
+  );
+
+  // If ranking covers jobs, use P1 tier count; otherwise count STRONG FIT analyzed jobs
+  const p1MustApply =
+    rankedP1Ids.size > 0
+      ? rankedP1Ids.size
+      : jobs.filter((j) => j.analysis?.verdict === 'STRONG FIT — APPLY').length;
+
+  const skipSaved = jobs.filter(
+    (j) => j.status === 'Skipped' || j.analysis?.verdict === 'SKIP — DO NOT APPLY'
+  ).length;
+
+  return {
+    total,
+    analyzed,
+    p1MustApply,
+    skipSaved,
+    applied,
+    pending,
+  };
+}
+
+export function filterJobs(
+  jobs: JobRow[],
+  searchQuery: string,
+  statusFilter: 'All' | JobStatus | 'STRONG FIT' | 'SKIP'
+): JobRow[] {
+  const q = searchQuery.trim().toLowerCase();
+  return jobs.filter((job) => {
+    if (statusFilter === 'STRONG FIT') {
+      if (job.analysis?.verdict !== 'STRONG FIT — APPLY') return false;
+    } else if (statusFilter === 'SKIP') {
+      if (job.analysis?.verdict !== 'SKIP — DO NOT APPLY' && job.status !== 'Skipped') return false;
+    } else if (statusFilter !== 'All') {
+      if (job.status !== statusFilter) return false;
+    }
+
+    if (!q) return true;
+    return (
+      job.title.toLowerCase().includes(q) ||
+      job.description.toLowerCase().includes(q) ||
+      job.budget.toLowerCase().includes(q) ||
+      job.clientNotes.toLowerCase().includes(q) ||
+      job.url.toLowerCase().includes(q) ||
+      (job.analysis?.executiveSummary.toLowerCase().includes(q) ?? false)
+    );
+  });
+}
+
+export function generateJobId(): string {
+  return `job-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}

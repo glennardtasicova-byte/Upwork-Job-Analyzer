@@ -1,0 +1,6 @@
+{
+  "name": "Upwork Job Fit Analyzer & Priority Ranker",
+  "description": "Personal AI decision engine and Jobs.xlsx spreadsheet workspace that evaluates Upwork job postings with deep reasoning and ranks which jobs to apply to first to protect Connects.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
