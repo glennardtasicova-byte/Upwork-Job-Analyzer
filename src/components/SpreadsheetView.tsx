@@ -24,6 +24,11 @@ import type {
 } from '../types/jobs';
 import { filterJobs, sanitizeExternalUrl } from '../utils/jobLogic';
 import type { NewJobPayload } from './QuickAddModal';
+import {
+  DeleteConfirmModal,
+  ImportOptionsModal,
+  type PendingImportState,
+} from './WorkspaceModals';
 
 interface BatchProgress {
   active: boolean;
@@ -43,11 +48,17 @@ interface SpreadsheetViewProps {
   onAddInlineJob: (payload: NewJobPayload) => void;
   onUpdateJob: (id: string, patch: Partial<JobRow>) => void;
   onDeleteJob: (id: string) => void;
+  onDeleteSelected: (ids: string[]) => void;
+  onClearAllJobs: () => void;
   onAnalyzeSingle: (jobId: string) => void;
   onAnalyzeBatch: (jobIds: string[]) => void;
   onCancelBatch: () => void;
   batchProgress: BatchProgress;
   onImportExcel: (file: File) => void;
+  pendingImport: PendingImportState | null;
+  onCancelImport: () => void;
+  onConfirmImportAppend: () => void;
+  onConfirmImportReplace: () => void;
   onExportExcel: () => void;
   onGenerateRanking: () => void;
   isRankingLoading: boolean;
@@ -112,11 +123,17 @@ export function SpreadsheetView({
   onAddInlineJob,
   onUpdateJob,
   onDeleteJob,
+  onDeleteSelected,
+  onClearAllJobs,
   onAnalyzeSingle,
   onAnalyzeBatch,
   onCancelBatch,
   batchProgress,
   onImportExcel,
+  pendingImport,
+  onCancelImport,
+  onConfirmImportAppend,
+  onConfirmImportReplace,
   onExportExcel,
   onGenerateRanking,
   isRankingLoading,
@@ -127,6 +144,7 @@ export function SpreadsheetView({
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<FilterTab>('All');
   const [showInlineComposer, setShowInlineComposer] = useState(false);
+  const [deleteConfirmMode, setDeleteConfirmMode] = useState<'selected' | 'all' | null>(null);
 
   // Inline row composer fields
   const [inlineTitle, setInlineTitle] = useState('');
@@ -234,15 +252,26 @@ export function SpreadsheetView({
             </button>
 
             {selectedIds.size > 0 ? (
-              <button
-                type="button"
-                disabled={batchProgress.active}
-                onClick={() => onAnalyzeBatch(Array.from(selectedIds))}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-950 bg-cyan-400 hover:bg-cyan-300 disabled:opacity-50 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Play className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Analyze Selected ({selectedIds.size})</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  disabled={batchProgress.active}
+                  onClick={() => setDeleteConfirmMode('selected')}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-rose-200 bg-rose-950/70 hover:bg-rose-900/80 disabled:opacity-50 border border-rose-500/50 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5 text-rose-400" aria-hidden="true" />
+                  <span>Delete Selected ({selectedIds.size})</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={batchProgress.active}
+                  onClick={() => onAnalyzeBatch(Array.from(selectedIds))}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-950 bg-cyan-400 hover:bg-cyan-300 disabled:opacity-50 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Play className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Analyze Selected ({selectedIds.size})</span>
+                </button>
+              </>
             ) : (
               <button
                 type="button"
@@ -319,14 +348,27 @@ export function SpreadsheetView({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setShowInlineComposer((prev) => !prev)}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-200 bg-[#0F1520] hover:bg-slate-800 border border-slate-700/80 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
-            <span>Inline Row</span>
-          </button>
+          <div className="flex items-center gap-2">
+            {jobs.length > 0 && (
+              <button
+                type="button"
+                disabled={batchProgress.active}
+                onClick={() => setDeleteConfirmMode('all')}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-400 hover:text-rose-300 bg-transparent hover:bg-rose-950/40 disabled:opacity-40 border border-slate-800 hover:border-rose-800/70 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Clear All</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowInlineComposer((prev) => !prev)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-200 bg-[#0F1520] hover:bg-slate-800 border border-slate-700/80 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+              <span>Inline Row</span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -765,6 +807,28 @@ export function SpreadsheetView({
         </span>
         <span>Auto-saved locally in browser storage</span>
       </div>
+
+      <DeleteConfirmModal
+        mode={deleteConfirmMode}
+        count={deleteConfirmMode === 'all' ? jobs.length : selectedIds.size}
+        onCancel={() => setDeleteConfirmMode(null)}
+        onConfirm={() => {
+          if (deleteConfirmMode === 'all') {
+            onClearAllJobs();
+          } else if (deleteConfirmMode === 'selected') {
+            onDeleteSelected(Array.from(selectedIds));
+          }
+          setDeleteConfirmMode(null);
+        }}
+      />
+
+      <ImportOptionsModal
+        pendingImport={pendingImport}
+        existingJobCount={jobs.length}
+        onCancel={onCancelImport}
+        onConfirmAppend={onConfirmImportAppend}
+        onConfirmReplace={onConfirmImportReplace}
+      />
     </div>
   );
 }

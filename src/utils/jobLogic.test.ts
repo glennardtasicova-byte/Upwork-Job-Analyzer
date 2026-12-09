@@ -5,9 +5,11 @@ import {
   checkUpworkCompliance,
   computeKpiStats,
   countWords,
+  deduplicateImportedJobs,
   filterJobs,
   normalizeJobAnalysis,
   normalizePriorityRanking,
+  pruneRankingForDeletedJobs,
   resolveStoredProfile,
   sanitizeExternalUrl,
 } from './jobLogic';
@@ -255,5 +257,71 @@ test('resolveStoredProfile auto-upgrades v1 cached profile to v2 GlennBot specs 
   const loadedV2 = resolveStoredProfile(customV2, legacyV1, DEFAULT_PROFILE);
   assert.equal(loadedV2.targetRate, '$30/hr');
 });
+
+test('pruneRankingForDeletedJobs removes deleted IDs, renumbers 1..N, and clears when empty', () => {
+  const pruned = pruneRankingForDeletedJobs(INITIAL_SEED_RANKING, new Set(['job-seed-1']));
+  assert.ok(pruned);
+  assert.equal(pruned.rankedJobs.length, 2);
+  assert.equal(pruned.rankedJobs[0].jobId, 'job-seed-2');
+  assert.equal(pruned.rankedJobs[0].rank, 1);
+  assert.equal(pruned.rankedJobs[1].jobId, 'job-seed-3');
+  assert.equal(pruned.rankedJobs[1].rank, 2);
+  assert.equal(pruned.connectsAllocationPlan.totalEvaluated, 2);
+
+  const cleared = pruneRankingForDeletedJobs(
+    INITIAL_SEED_RANKING,
+    new Set(['job-seed-1', 'job-seed-2', 'job-seed-3'])
+  );
+  assert.equal(cleared, null);
+});
+
+test('deduplicateImportedJobs skips matching URLs and normalized titles while keeping distinct new rows', () => {
+  const incoming = [
+    // Duplicate by URL (with trailing slash + query string difference)
+    {
+      ...INITIAL_SEED_JOBS[0],
+      id: 'imp-1',
+      url: 'https://www.upwork.com/jobs/~01n8nfastapiinboxsync/?referrer_url_path=find_work',
+    },
+    // Duplicate by title (no URL)
+    {
+      ...INITIAL_SEED_JOBS[1],
+      id: 'imp-2',
+      url: '',
+      title: '  automate paypal invoice webhooks to instant pdf/html receipts & live excel ledger ',
+    },
+    // Genuine new job
+    {
+      id: 'imp-3',
+      title: 'Hetzner VPS n8n Self-Hosting Setup',
+      description: 'Deploy n8n with Caddy SSL on Ubuntu.',
+      url: 'https://www.upwork.com/jobs/~99hetznern8n',
+      budget: '$300 Fixed',
+      clientNotes: 'Payment Verified',
+      status: 'Pending' as const,
+      createdAt: '2026-12-09T09:00:00.000Z',
+    },
+    // Internal duplicate inside the same uploaded spreadsheet
+    {
+      id: 'imp-4',
+      title: 'Hetzner VPS n8n Self-Hosting Setup',
+      description: 'Duplicate row inside same sheet.',
+      url: 'https://www.upwork.com/jobs/~99hetznern8n/',
+      budget: '$300 Fixed',
+      clientNotes: 'Payment Verified',
+      status: 'Pending' as const,
+      createdAt: '2026-12-09T09:01:00.000Z',
+    },
+  ];
+
+  const { uniqueIncoming, duplicateCount } = deduplicateImportedJobs(
+    INITIAL_SEED_JOBS,
+    incoming
+  );
+  assert.equal(uniqueIncoming.length, 1);
+  assert.equal(uniqueIncoming[0].id, 'imp-3');
+  assert.equal(duplicateCount, 3);
+});
+
 
 

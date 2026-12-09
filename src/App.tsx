@@ -6,6 +6,7 @@ import { PriorityLeaderboardView } from './components/PriorityLeaderboardView';
 import { ProfileRubricView } from './components/ProfileRubricView';
 import { QuickAddModal, type NewJobPayload } from './components/QuickAddModal';
 import { DeepAnalysisDrawer } from './components/DeepAnalysisDrawer';
+import type { PendingImportState } from './components/WorkspaceModals';
 import {
   DEFAULT_PROFILE,
   INITIAL_SEED_JOBS,
@@ -18,7 +19,13 @@ import type {
   PriorityRankingResult,
   ServerModelConfig,
 } from './types/jobs';
-import { computeKpiStats, generateJobId, resolveStoredProfile } from './utils/jobLogic';
+import {
+  computeKpiStats,
+  deduplicateImportedJobs,
+  generateJobId,
+  pruneRankingForDeletedJobs,
+  resolveStoredProfile,
+} from './utils/jobLogic';
 import { exportJobsToXlsx, parseImportedWorkbook } from './utils/excelEngine';
 import {
   fetchServerModelConfig,
@@ -86,6 +93,19 @@ export default function App() {
   const [isRankingLoading, setIsRankingLoading] = useState(false);
   const [rankingError, setRankingError] = useState<string | null>(null);
   const [importNotice, setImportNotice] = useState<string | null>(null);
+  const [pendingImport, setPendingImport] = useState<PendingImportState | null>(null);
+  const noticeTimerRef = useRef<number | null>(null);
+
+  function showNotice(message: string) {
+    setImportNotice(message);
+    if (noticeTimerRef.current !== null) {
+      window.clearTimeout(noticeTimerRef.current);
+    }
+    noticeTimerRef.current = window.setTimeout(() => {
+      setImportNotice(null);
+      noticeTimerRef.current = null;
+    }, 6000);
+  }
 
   // Keep latest refs for async batch loops
   const jobsRef = useRef(jobs);
@@ -151,7 +171,9 @@ export default function App() {
   }
 
   function handleDeleteJob(id: string) {
+    const deletedSet = new Set([id]);
     setJobs((prev) => prev.filter((j) => j.id !== id));
+    setRanking((prev) => pruneRankingForDeletedJobs(prev, deletedSet));
     setSelectedIds((prev) => {
       const next = new Set(prev);
       next.delete(id);
@@ -159,6 +181,33 @@ export default function App() {
     });
     if (inspectedJobId === id) {
       setInspectedJobId(null);
+    }
+  }
+
+  function handleDeleteSelected(ids: string[]) {
+    if (ids.length === 0) return;
+    const deletedSet = new Set(ids);
+    setJobs((prev) => prev.filter((j) => !deletedSet.has(j.id)));
+    setRanking((prev) => pruneRankingForDeletedJobs(prev, deletedSet));
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      for (const id of ids) next.delete(id);
+      return next;
+    });
+    if (inspectedJobId && deletedSet.has(inspectedJobId)) {
+      setInspectedJobId(null);
+    }
+    showNotice(`Deleted ${ids.length} selected job${ids.length === 1 ? '' : 's'}.`);
+  }
+
+  function handleClearAllJobs() {
+    const count = jobsRef.current.length;
+    setJobs([]);
+    setRanking(null);
+    setSelectedIds(new Set());
+    setInspectedJobId(null);
+    if (count > 0) {
+      showNotice(`Cleared all ${count} job${count === 1 ? '' : 's'} from workspace.`);
     }
   }
 
@@ -314,21 +363,71 @@ export default function App() {
   async function handleImportExcel(file: File) {
     try {
       const buffer = await file.arrayBuffer();
-      const importedRows = parseImportedWorkbook(buffer);
-      if (importedRows.length === 0) {
-        setImportNotice(
+      const parsedRows = parseImportedWorkbook(buffer);
+      if (parsedRows.length === 0) {
+        showNotice(
           `No valid job rows found in "${file.name}". Include columns like "Job Title" and "Job Description / Requirements".`
         );
         return;
       }
-      setJobs((prev) => [...importedRows, ...prev]);
-      setImportNotice(
-        `Imported ${importedRows.length} job row(s) from "${file.name}". Ready to analyze.`
-      );
-      setTimeout(() => setImportNotice(null), 5000);
+
+      const appendCheck = deduplicateImportedJobs(jobsRef.current, parsedRows);
+      const replaceCheck = deduplicateImportedJobs([], parsedRows);
+
+      setPendingImport({
+        fileName: file.name,
+        parsedRows,
+        uniqueForAppend: appendCheck.uniqueIncoming,
+        appendDuplicateCount: appendCheck.duplicateCount,
+        uniqueForReplace: replaceCheck.uniqueIncoming,
+        replaceDuplicateCount: replaceCheck.duplicateCount,
+      });
     } catch {
-      setImportNotice(`Could not parse "${file.name}". Please upload a valid .xlsx or .csv file.`);
+      showNotice(`Could not parse "${file.name}". Please upload a valid .xlsx or .csv file.`);
     }
+  }
+
+  function handleConfirmImportAppend() {
+    if (!pendingImport) return;
+    const { uniqueForAppend, appendDuplicateCount } = pendingImport;
+
+    if (uniqueForAppend.length > 0) {
+      setJobs((prev) => [...uniqueForAppend, ...prev]);
+    }
+
+    const dupLabel =
+      appendDuplicateCount > 0
+        ? ` (${appendDuplicateCount} duplicate${appendDuplicateCount === 1 ? '' : 's'} skipped)`
+        : '';
+
+    if (uniqueForAppend.length === 0) {
+      showNotice(`No new jobs imported${dupLabel}.`);
+    } else {
+      showNotice(
+        `Imported ${uniqueForAppend.length} new job${uniqueForAppend.length === 1 ? '' : 's'}${dupLabel}.`
+      );
+    }
+    setPendingImport(null);
+  }
+
+  function handleConfirmImportReplace() {
+    if (!pendingImport) return;
+    const { fileName, uniqueForReplace, replaceDuplicateCount } = pendingImport;
+
+    setJobs(uniqueForReplace);
+    setRanking(null);
+    setSelectedIds(new Set());
+    setInspectedJobId(null);
+
+    const dupLabel =
+      replaceDuplicateCount > 0
+        ? ` (${replaceDuplicateCount} duplicate${replaceDuplicateCount === 1 ? '' : 's'} skipped)`
+        : '';
+
+    showNotice(
+      `Replaced workspace with ${uniqueForReplace.length} job${uniqueForReplace.length === 1 ? '' : 's'} from "${fileName}"${dupLabel}.`
+    );
+    setPendingImport(null);
   }
 
   function handleExportExcel() {
@@ -359,6 +458,8 @@ export default function App() {
             onAddInlineJob={(payload) => handleAddJob(payload, false)}
             onUpdateJob={handleUpdateJob}
             onDeleteJob={handleDeleteJob}
+            onDeleteSelected={handleDeleteSelected}
+            onClearAllJobs={handleClearAllJobs}
             onAnalyzeSingle={(id) => void runSingleAnalysis(id)}
             onAnalyzeBatch={(ids) => void runBatchAnalysis(ids)}
             onCancelBatch={() => {
@@ -366,6 +467,10 @@ export default function App() {
             }}
             batchProgress={batchProgress}
             onImportExcel={(file) => void handleImportExcel(file)}
+            pendingImport={pendingImport}
+            onCancelImport={() => setPendingImport(null)}
+            onConfirmImportAppend={handleConfirmImportAppend}
+            onConfirmImportReplace={handleConfirmImportReplace}
             onExportExcel={handleExportExcel}
             onGenerateRanking={() => void handleGeneratePriorityRanking()}
             isRankingLoading={isRankingLoading}

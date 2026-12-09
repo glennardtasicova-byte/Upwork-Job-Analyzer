@@ -409,3 +409,116 @@ export function resolveStoredProfile(
   return defaultProfile;
 }
 
+/**
+ * Removes deleted job IDs from PriorityRankingResult, re-numbers remaining ranks (1..N),
+ * updates Connects Allocation Plan totals, or returns null if zero ranked jobs remain.
+ */
+export function pruneRankingForDeletedJobs(
+  ranking: PriorityRankingResult | null,
+  deletedIds: Set<string>
+): PriorityRankingResult | null {
+  if (!ranking || deletedIds.size === 0) return ranking;
+
+  const remaining = ranking.rankedJobs
+    .filter((item) => !deletedIds.has(item.jobId))
+    .map((item, idx) => ({
+      ...item,
+      rank: idx + 1,
+    }));
+
+  if (remaining.length === 0) {
+    return null;
+  }
+
+  return {
+    ...ranking,
+    connectsAllocationPlan: {
+      ...ranking.connectsAllocationPlan,
+      totalEvaluated: remaining.length,
+      recommendedApplyCount: Math.min(
+        ranking.connectsAllocationPlan.recommendedApplyCount,
+        remaining.length
+      ),
+    },
+    rankedJobs: remaining,
+  };
+}
+
+export function normalizeJobIdentity(job: Pick<JobRow, 'url' | 'title'>): {
+  urlKey: string | null;
+  titleKey: string;
+} {
+  const titleKey = (job.title || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  const safeUrl = sanitizeExternalUrl(job.url);
+
+  if (!safeUrl) {
+    return { urlKey: null, titleKey };
+  }
+
+  try {
+    const parsed = new URL(safeUrl);
+    const cleanPath = parsed.pathname.replace(/\/+$/, '');
+    const key =
+      cleanPath && cleanPath !== '/'
+        ? `${parsed.origin.toLowerCase()}${cleanPath.toLowerCase()}`
+        : `${parsed.origin.toLowerCase()}${cleanPath.toLowerCase()}${parsed.search.toLowerCase()}`;
+    return { urlKey: key, titleKey };
+  } catch {
+    return { urlKey: safeUrl.toLowerCase().replace(/\/+$/, ''), titleKey };
+  }
+}
+
+/**
+ * Deduplicates incoming imported jobs against existing jobs (and within the incoming file itself).
+ * Matches by normalized URL when present, or normalized title when URL is absent.
+ */
+export function deduplicateImportedJobs(
+  existingJobs: JobRow[],
+  incomingJobs: JobRow[]
+): { uniqueIncoming: JobRow[]; duplicateCount: number } {
+  const seenUrls = new Set<string>();
+  const seenTitles = new Set<string>();
+  const seenTitlesWithoutUrl = new Set<string>();
+
+  for (const job of existingJobs) {
+    const { urlKey, titleKey } = normalizeJobIdentity(job);
+    if (urlKey) {
+      seenUrls.add(urlKey);
+    } else if (titleKey) {
+      seenTitlesWithoutUrl.add(titleKey);
+    }
+    if (titleKey) {
+      seenTitles.add(titleKey);
+    }
+  }
+
+  const uniqueIncoming: JobRow[] = [];
+  let duplicateCount = 0;
+
+  for (const job of incomingJobs) {
+    const { urlKey, titleKey } = normalizeJobIdentity(job);
+    const isDuplicate = urlKey
+      ? seenUrls.has(urlKey) || (Boolean(titleKey) && seenTitlesWithoutUrl.has(titleKey))
+      : Boolean(titleKey) && seenTitles.has(titleKey);
+
+    if (isDuplicate) {
+      duplicateCount += 1;
+      continue;
+    }
+
+    if (urlKey) {
+      seenUrls.add(urlKey);
+    } else if (titleKey) {
+      seenTitlesWithoutUrl.add(titleKey);
+    }
+    if (titleKey) {
+      seenTitles.add(titleKey);
+    }
+
+    uniqueIncoming.push(job);
+  }
+
+  return { uniqueIncoming, duplicateCount };
+}
+
+
