@@ -1,4 +1,5 @@
 import type {
+  CandidateProfile,
   GeminiModelId,
   JobAnalysis,
   JobRow,
@@ -328,3 +329,83 @@ export function filterJobs(
 export function generateJobId(): string {
   return `job-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
+
+/**
+ * Loads the v2 profile if present, or cleanly auto-upgrades a cached v1 profile
+ * with the latest GlennBot Automations specs while preserving custom user edits
+ * (e.g. targetRate, custom live systems) and leaving saved Jobs/Rankings untouched.
+ */
+export function resolveStoredProfile(
+  v2Raw: string | null,
+  v1Raw: string | null,
+  defaultProfile: CandidateProfile
+): CandidateProfile {
+  if (v2Raw) {
+    try {
+      const parsed = JSON.parse(v2Raw) as CandidateProfile;
+      if (parsed && typeof parsed.name === 'string' && Array.isArray(parsed.liveSystems)) {
+        return parsed;
+      }
+    } catch {
+      // Fall through to v1/default
+    }
+  }
+
+  if (v1Raw) {
+    try {
+      const prev = JSON.parse(v1Raw) as Partial<CandidateProfile>;
+      const defaultSystemIds = new Set(defaultProfile.liveSystems.map((s) => s.id));
+      const customSystems = Array.isArray(prev.liveSystems)
+        ? prev.liveSystems.filter((s) => s && !defaultSystemIds.has(s.id))
+        : [];
+
+      const upgradedGlennBot = defaultProfile.liveSystems.find((s) => s.id === 'glennbot');
+      const mergedDefaultSystems = defaultProfile.liveSystems.map((defSys) => {
+        if (defSys.id === 'glennbot' && upgradedGlennBot) {
+          return upgradedGlennBot;
+        }
+        const existing = Array.isArray(prev.liveSystems)
+          ? prev.liveSystems.find((s) => s.id === defSys.id)
+          : undefined;
+        return existing ?? defSys;
+      });
+
+      return {
+        ...defaultProfile,
+        name: typeof prev.name === 'string' && prev.name.trim() ? prev.name : defaultProfile.name,
+        headline:
+          typeof prev.headline === 'string' && prev.headline.trim()
+            ? prev.headline
+            : defaultProfile.headline,
+        targetRate:
+          typeof prev.targetRate === 'string' && prev.targetRate.trim()
+            ? prev.targetRate
+            : defaultProfile.targetRate,
+        upworkStatus:
+          typeof prev.upworkStatus === 'string' && prev.upworkStatus.trim()
+            ? prev.upworkStatus
+            : defaultProfile.upworkStatus,
+        engineeringBackground:
+          typeof prev.engineeringBackground === 'string' && prev.engineeringBackground.trim()
+            ? prev.engineeringBackground
+            : defaultProfile.engineeringBackground,
+        portfolioUrl:
+          typeof prev.portfolioUrl === 'string' && prev.portfolioUrl.trim()
+            ? prev.portfolioUrl
+            : defaultProfile.portfolioUrl,
+        complianceRule:
+          typeof prev.complianceRule === 'string' && prev.complianceRule.trim()
+            ? prev.complianceRule
+            : defaultProfile.complianceRule,
+        coreTechStack: defaultProfile.coreTechStack,
+        evaluationRubricNotes: defaultProfile.evaluationRubricNotes,
+        liveSystems: [...mergedDefaultSystems, ...customSystems],
+      };
+    } catch {
+      return defaultProfile;
+    }
+  }
+
+  return defaultProfile;
+}
+

@@ -9,12 +9,12 @@ export const DEFAULT_PROFILE: CandidateProfile = {
   engineeringBackground:
     'BEng Industrial Engineering + 11+ years at Epson Precision (Operations Supervisor, Process Automation Lead, Senior Engineer / Data Analyst, Kaizen, CAPA, capacity forecasting, supplier reporting)',
   coreTechStack:
-    'Python, FastAPI, SQLAlchemy, PostgreSQL (Supabase), JavaScript (ES6+), HTML5, Tailwind CSS, Jinja2, n8n, Google Gemini API, REST APIs, Webhooks, APScheduler, Google Drive API, openpyxl (2-Way Excel Engine), Composio (Gmail/Calendar/Meet/Outlook OAuth), PayPal REST API v2, Zernio Social API, TextBee SMS, Cloudinary, Render, Hetzner VPS',
+    'Python, FastAPI, SQLAlchemy, PostgreSQL (Supabase), SQLite Failover, JavaScript (ES6+), HTML5, Tailwind CSS, Jinja2, Node.js, Express, n8n (Self-Hosted & Webhook Orchestration), Google Gemini API, REST APIs (/api/v1), Webhooks, APScheduler, ThreadPoolExecutor & Atomic Deduplication Locks, RBAC & Scoped API Keys (X-API-Key / Bearer), Google Drive API v3, openpyxl (2-Way Excel Engine with =SUM/=VLOOKUP/=XLOOKUP/=FILTER), Composio OAuth (Gmail, Google Calendar/Meet, MS Outlook/Teams, Zoom, Google Contacts), IMAP/SMTP, PayPal REST API v2, Zernio Social API (FB, IG, TikTok, YouTube), TextBee SMS Gateway, WhatsApp & Telegram Bridges, Cloudinary, Chunked Media Uploads, Linux Ubuntu VPS DevOps (Hetzner, Render, systemd, Caddy, Nginx, SSL/HTTPS)',
   portfolioUrl: 'https://glennard-tasico.2.29.196.54.sslip.io/upwork#interactive-widgets',
   complianceRule:
     'STRICT Upwork compliance: NEVER include personal email, phone number, WhatsApp, Telegram, or any off-platform contact details in any generated proposal. Always direct clients to message via Upwork and inspect the Upwork-safe live portfolio link.',
   evaluationRubricNotes:
-    'Be brutally honest and protective of Connects. Penalize vague scopes, unrealistic $50 fixed-price budgets for enterprise builds, 50+ proposal auctions where 0 Upwork history loses by default, or heavy front-end React Native / iOS / Shopify Liquid tasks outside my core Python/FastAPI/n8n/Excel/AI automation strength. Reward jobs where my 5 live interactive widgets directly prove production capability.',
+    'Be brutally honest and protective of Connects. Penalize vague scopes, unrealistic $50 fixed-price budgets for enterprise builds, 50+ proposal auctions where 0 Upwork history loses by default, or heavy front-end React Native / iOS / Shopify Liquid tasks outside my core Python/FastAPI/n8n/Excel/AI automation strength. Reward jobs where my 5 live interactive widgets directly prove production capability. Also reward jobs involving self-hosting n8n or Python/Node apps on Linux VPS (Hetzner/DigitalOcean/AWS with Caddy/Nginx/systemd), calendar & meeting booking automations (Google Meet, Outlook/Teams, Zoom), SMS/WhatsApp/Telegram chatbots, Excel/Google Sheets formula & 2-way sync pipelines, internal admin dashboards with RBAC/scoped API keys, cross-platform social analytics/publishing, or webhook deduplication & reliability fixes—I have proven production builds for all of these inside GlennBot Automations.',
   liveSystems: [
     {
       id: 'sys-01',
@@ -57,9 +57,11 @@ export const DEFAULT_PROFILE: CandidateProfile = {
       code: 'GlennBot',
       name: 'GlennBot Automations — 12-Module Full-Stack Automation SaaS',
       summary:
-        'Production multi-tenant SaaS built with FastAPI + PostgreSQL + RBAC + Scoped API Keys + Visual n8n Canvas + Built-in 2-Way Excel Editor + Real-Time Logs.',
-      stack: 'FastAPI, SQLAlchemy, PostgreSQL, RBAC, Scoped API Keys, n8n, Tailwind CSS, Hetzner VPS',
-      proofImpact: '12 live integrated modules demonstrating production architecture & operational reliability',
+        'Production 12-module full-stack automation SaaS unifying Create Post Studio (chunked multi-platform video uploads & AI captions), Unified Content + Appointments Calendar (Google Calendar/Meet, Outlook/Teams, Zoom), PostgreSQL Publishing Queue, Omnichannel Comments Hub, Direct Messages Inbox (Messenger, IG DM, WhatsApp/Telegram, TextBee SMS with Meta 24h/7-day human handoff), Single-Inbox Isolated Client Email Command Center (Gmail OAuth + IMAP/SMTP), Contacts & Lead CRM (Apollo CSV + Google Contacts), Cross-Platform Social Analytics, Google Drive API Files Vault (Python file_id lookups), Built-in 2-Way Excel Spreadsheet Editor (formulas =SUM/=VLOOKUP/=XLOOKUP/=FILTER + multi-sheet .xlsx sync), Visual Read-Only n8n Workflow Canvas & JSON Exporter, and Real-Time Python Runtime Logs—engineered with RBAC, scoped gb_live_* Internal REST APIs (/api/v1), ThreadPoolExecutor worker pools, atomic webhook deduplication locks, PostgreSQL-to-SQLite failover, and zero-secret server-side proxies deployed 24/7 on Hetzner Ubuntu VPS.',
+      stack:
+        'Python, FastAPI, PostgreSQL (Supabase), SQLite Failover, JavaScript, Tailwind CSS, n8n, Google Gemini API, Composio OAuth (Gmail/Calendar/Meet/Outlook/Teams/Zoom), IMAP/SMTP, Google Drive API v3, openpyxl, Zernio API, TextBee SMS, WhatsApp/Telegram, Cloudinary, RBAC, Scoped API Keys, Hetzner VPS (systemd/Caddy/Nginx)',
+      proofImpact:
+        'Complete self-hosted SaaS proof covering 12 enterprise modules, zero duplicate webhook runs, full Linux VPS DevOps deployment, and live internal REST APIs for n8n/Make/Zapier',
     },
   ],
 };

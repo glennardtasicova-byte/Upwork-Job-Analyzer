@@ -18,7 +18,7 @@ import type {
   PriorityRankingResult,
   ServerModelConfig,
 } from './types/jobs';
-import { computeKpiStats, generateJobId } from './utils/jobLogic';
+import { computeKpiStats, generateJobId, resolveStoredProfile } from './utils/jobLogic';
 import { exportJobsToXlsx, parseImportedWorkbook } from './utils/excelEngine';
 import {
   fetchServerModelConfig,
@@ -28,7 +28,8 @@ import {
 
 const STORAGE_KEYS = {
   JOBS: 'upwork_fit_engine_jobs_v1',
-  PROFILE: 'upwork_fit_engine_profile_v1',
+  PROFILE_V1_LEGACY: 'upwork_fit_engine_profile_v1',
+  PROFILE: 'upwork_fit_engine_profile_v2',
   RANKING: 'upwork_fit_engine_ranking_v1',
 };
 
@@ -54,9 +55,17 @@ export default function App() {
   const [jobs, setJobs] = useState<JobRow[]>(() =>
     loadFromStorage<JobRow[]>(STORAGE_KEYS.JOBS, INITIAL_SEED_JOBS)
   );
-  const [profile, setProfile] = useState<CandidateProfile>(() =>
-    loadFromStorage<CandidateProfile>(STORAGE_KEYS.PROFILE, DEFAULT_PROFILE)
-  );
+  const [profile, setProfile] = useState<CandidateProfile>(() => {
+    try {
+      return resolveStoredProfile(
+        window.localStorage.getItem(STORAGE_KEYS.PROFILE),
+        window.localStorage.getItem(STORAGE_KEYS.PROFILE_V1_LEGACY),
+        DEFAULT_PROFILE
+      );
+    } catch {
+      return DEFAULT_PROFILE;
+    }
+  });
   const [ranking, setRanking] = useState<PriorityRankingResult | null>(() =>
     loadFromStorage<PriorityRankingResult | null>(STORAGE_KEYS.RANKING, INITIAL_SEED_RANKING)
   );

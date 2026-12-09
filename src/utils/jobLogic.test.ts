@@ -8,11 +8,16 @@ import {
   filterJobs,
   normalizeJobAnalysis,
   normalizePriorityRanking,
+  resolveStoredProfile,
   sanitizeExternalUrl,
 } from './jobLogic';
 import { buildJobsWorkbook, parseImportedWorkbook } from './excelEngine';
 import { resolveEnvModelConfig, resolveThinkingForModel } from './modelConfig';
-import { INITIAL_SEED_JOBS, INITIAL_SEED_RANKING } from '../data/defaultProfile';
+import {
+  DEFAULT_PROFILE,
+  INITIAL_SEED_JOBS,
+  INITIAL_SEED_RANKING,
+} from '../data/defaultProfile';
 
 test('sanitizeExternalUrl allows http/https and blocks javascript/data schemes', () => {
   assert.equal(
@@ -194,4 +199,61 @@ test('resolveThinkingForModel uses thinkingBudget for 2.5 and thinkingLevel for 
   assert.equal(g4.thinkingLevel, 'HIGH');
   assert.equal(g4.thinkingBudget, undefined);
 });
+
+test('DEFAULT_PROFILE contains full 12-module GlennBot specs and keeps SYS-01..SYS-04 intact', () => {
+  assert.ok(DEFAULT_PROFILE.coreTechStack.includes('SQLite Failover'));
+  assert.ok(DEFAULT_PROFILE.coreTechStack.includes('Linux Ubuntu VPS DevOps'));
+  assert.ok(DEFAULT_PROFILE.evaluationRubricNotes.includes('self-hosting n8n'));
+  assert.equal(DEFAULT_PROFILE.liveSystems.length, 5);
+  assert.deepEqual(
+    DEFAULT_PROFILE.liveSystems.map((s) => s.code),
+    ['SYS-01', 'SYS-02', 'SYS-03', 'SYS-04', 'GlennBot']
+  );
+  const glennbot = DEFAULT_PROFILE.liveSystems.find((s) => s.id === 'glennbot');
+  assert.ok(glennbot?.summary.includes('Create Post Studio'));
+  assert.ok(glennbot?.summary.includes('gb_live_*'));
+  assert.ok(glennbot?.proofImpact.includes('12 enterprise modules'));
+});
+
+test('resolveStoredProfile auto-upgrades v1 cached profile to v2 GlennBot specs while preserving custom edits', () => {
+  const legacyV1 = JSON.stringify({
+    name: 'Glennard Tasico',
+    targetRate: '$25/hr custom rate',
+    coreTechStack: 'Old short stack',
+    evaluationRubricNotes: 'Old rubric',
+    liveSystems: [
+      {
+        id: 'glennbot',
+        code: 'GlennBot',
+        name: 'Old GlennBot',
+        summary: 'Old short summary',
+        stack: 'Old stack',
+        proofImpact: 'Old impact',
+      },
+      {
+        id: 'sys-custom-1',
+        code: 'SYS-05',
+        name: 'Custom User System',
+        summary: 'Added by user',
+        stack: 'Python',
+        proofImpact: 'Custom impact',
+      },
+    ],
+  });
+
+  const upgraded = resolveStoredProfile(null, legacyV1, DEFAULT_PROFILE);
+  assert.equal(upgraded.targetRate, '$25/hr custom rate');
+  assert.equal(upgraded.coreTechStack, DEFAULT_PROFILE.coreTechStack);
+  assert.equal(upgraded.evaluationRubricNotes, DEFAULT_PROFILE.evaluationRubricNotes);
+  assert.equal(upgraded.liveSystems.length, 6);
+  const glennbot = upgraded.liveSystems.find((s) => s.id === 'glennbot');
+  assert.ok(glennbot?.summary.includes('Create Post Studio'));
+  assert.ok(upgraded.liveSystems.some((s) => s.id === 'sys-custom-1'));
+
+  // When v2 is already saved, return v2 directly
+  const customV2 = JSON.stringify({ ...DEFAULT_PROFILE, targetRate: '$30/hr' });
+  const loadedV2 = resolveStoredProfile(customV2, legacyV1, DEFAULT_PROFILE);
+  assert.equal(loadedV2.targetRate, '$30/hr');
+});
+
 
