@@ -7,8 +7,12 @@ import {
   countWords,
   deduplicateImportedJobs,
   filterJobs,
+  findDuplicateJobByUrl,
+  findDuplicateUrlGroups,
   normalizeJobAnalysis,
+  normalizeJobUrlKey,
   normalizePriorityRanking,
+  planPendingBatchWithDuplicateGuard,
   pruneRankingForDeletedJobs,
   resolveStoredProfile,
   sanitizeExternalUrl,
@@ -451,6 +455,118 @@ test('normalizeJobAnalysis normalizes toolFamiliarity & plainEnglishGuide and st
   assert.equal(legacy.toolFamiliarity, undefined);
   assert.equal(legacy.plainEnglishGuide, undefined);
 });
+
+test('normalizeJobUrlKey canonicalizes Upwork ~id tokens across slugs/query params and normalizes generic URLs', () => {
+  assert.equal(normalizeJobUrlKey(''), '');
+  assert.equal(normalizeJobUrlKey('   '), '');
+
+  // Same Upwork job with slug + query params vs short path vs uppercase token
+  assert.equal(
+    normalizeJobUrlKey(
+      'https://www.upwork.com/jobs/Some-Title_~0221302877/?referrer_url_path=%2Fnx%2Ffind-work%2F~9999999'
+    ),
+    'upwork:~0221302877'
+  );
+  assert.equal(
+    normalizeJobUrlKey('https://www.upwork.com/jobs/~0221302877'),
+    'upwork:~0221302877'
+  );
+  assert.equal(
+    normalizeJobUrlKey('  UPWORK.COM/freelance-jobs/apply/Build-Bot_~0221302877/  '),
+    'upwork:~0221302877'
+  );
+
+  // Generic URL strips protocol, www., query string, hash, and trailing slashes
+  assert.equal(
+    normalizeJobUrlKey('https://www.Example.com/careers/python-dev/?utm_source=x#apply'),
+    'example.com/careers/python-dev'
+  );
+  assert.equal(
+    normalizeJobUrlKey('http://example.com/careers/python-dev///'),
+    'example.com/careers/python-dev'
+  );
+});
+
+test('findDuplicateJobByUrl, findDuplicateUrlGroups, and planPendingBatchWithDuplicateGuard protect against duplicate URLs and wasted quota', () => {
+  const analyzedRow = {
+    ...INITIAL_SEED_JOBS[0],
+    id: 'job-analyzed-1',
+    url: 'https://www.upwork.com/jobs/~0221302877',
+    status: 'Analyzed' as const,
+    createdAt: '2026-12-09T08:00:00.000Z',
+  };
+  const redundantPendingRow = {
+    id: 'job-dup-pending',
+    title: 'Duplicate Slug Copy',
+    description: 'Same posting pasted with slug + referrer.',
+    url: 'https://www.upwork.com/jobs/Automation-Engineer_~0221302877/?referrer_url_path=find_work',
+    budget: '$400 Fixed',
+    clientNotes: 'Payment Verified',
+    status: 'Pending' as const,
+    createdAt: '2026-12-10T09:00:00.000Z',
+  };
+  const uniquePendingRow1 = {
+    id: 'job-pending-unique-1',
+    title: 'Unique FastAPI Build',
+    description: 'Fresh job posting.',
+    url: 'https://www.upwork.com/jobs/~0999888777',
+    budget: '$800 Fixed',
+    clientNotes: 'Payment Verified',
+    status: 'Pending' as const,
+    createdAt: '2026-12-10T09:05:00.000Z',
+  };
+  const uniquePendingRow2Dup = {
+    id: 'job-pending-unique-2-dup',
+    title: 'Unique FastAPI Build (Copy)',
+    description: 'Second pending copy of same URL.',
+    url: 'https://www.upwork.com/jobs/FastAPI-Build_~0999888777/?ref=abc',
+    budget: '$800 Fixed',
+    clientNotes: 'Payment Verified',
+    status: 'Pending' as const,
+    createdAt: '2026-12-10T09:06:00.000Z',
+  };
+
+  const allJobs = [analyzedRow, redundantPendingRow, uniquePendingRow1, uniquePendingRow2Dup];
+
+  // Live duplicate lookup matches slug variant & excludes self
+  const match = findDuplicateJobByUrl(
+    allJobs,
+    'https://www.upwork.com/jobs/Another-Slug_~0221302877/'
+  );
+  assert.equal(match?.id, 'job-analyzed-1');
+  assert.equal(
+    findDuplicateJobByUrl([analyzedRow], analyzedRow.url, analyzedRow.id),
+    null
+  );
+
+  // Duplicate groups mark all 4 rows and pick analyzed + most recent as keepers
+  const groups = findDuplicateUrlGroups(allJobs);
+  assert.equal(groups.duplicateRowIds.size, 4);
+  assert.equal(groups.redundantCount, 2);
+  assert.equal(groups.redundantRowIds.has('job-dup-pending'), true);
+  assert.equal(groups.redundantRowIds.has('job-analyzed-1'), false);
+  // Between two unanalyzed pending rows, newer createdAt wins as keeper
+  assert.equal(groups.redundantRowIds.has('job-pending-unique-1'), true);
+  assert.equal(groups.redundantRowIds.has('job-pending-unique-2-dup'), false);
+
+  // Analyze All Pending skips already-analyzed canonical URL AND second pending duplicate
+  const plan = planPendingBatchWithDuplicateGuard(allJobs, [
+    'job-dup-pending',
+    'job-pending-unique-1',
+    'job-pending-unique-2-dup',
+  ]);
+  assert.deepEqual(plan.idsToAnalyze, ['job-pending-unique-1']);
+  assert.deepEqual(plan.skippedDuplicateIds, ['job-dup-pending', 'job-pending-unique-2-dup']);
+
+  // Import deduplication also catches slug vs short Upwork URL
+  const { uniqueIncoming, duplicateCount } = deduplicateImportedJobs(
+    [analyzedRow],
+    [redundantPendingRow]
+  );
+  assert.equal(uniqueIncoming.length, 0);
+  assert.equal(duplicateCount, 1);
+});
+
 
 
 

@@ -1,6 +1,7 @@
-import { useState, type FormEvent } from 'react';
-import { X } from 'lucide-react';
-import { sanitizeExternalUrl } from '../utils/jobLogic';
+import { useMemo, useState, type FormEvent } from 'react';
+import { AlertTriangle, Eye, RefreshCw, X } from 'lucide-react';
+import type { JobRow } from '../types/jobs';
+import { findDuplicateJobByUrl, sanitizeExternalUrl } from '../utils/jobLogic';
 
 export interface NewJobPayload {
   title: string;
@@ -12,11 +13,21 @@ export interface NewJobPayload {
 
 interface QuickAddModalProps {
   isOpen: boolean;
+  existingJobs: JobRow[];
   onClose: () => void;
   onAddJob: (payload: NewJobPayload, analyzeImmediately: boolean) => void;
+  onViewExistingAudit: (jobId: string) => void;
+  onUpdateExistingJob: (jobId: string, payload: NewJobPayload) => void;
 }
 
-export function QuickAddModal({ isOpen, onClose, onAddJob }: QuickAddModalProps) {
+export function QuickAddModal({
+  isOpen,
+  existingJobs,
+  onClose,
+  onAddJob,
+  onViewExistingAudit,
+  onUpdateExistingJob,
+}: QuickAddModalProps) {
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [url, setUrl] = useState('');
@@ -24,10 +35,65 @@ export function QuickAddModal({ isOpen, onClose, onAddJob }: QuickAddModalProps)
   const [clientNotes, setClientNotes] = useState('');
   const [error, setError] = useState<string | null>(null);
 
+  const duplicateJob = useMemo(
+    () => findDuplicateJobByUrl(existingJobs, url),
+    [existingJobs, url]
+  );
+
   if (!isOpen) return null;
+
+  function resetForm() {
+    setTitle('');
+    setDescription('');
+    setUrl('');
+    setBudget('');
+    setClientNotes('');
+    setError(null);
+  }
+
+  function handleViewExisting() {
+    if (!duplicateJob) return;
+    const targetId = duplicateJob.id;
+    resetForm();
+    onClose();
+    onViewExistingAudit(targetId);
+  }
+
+  function handleUpdateExisting() {
+    if (!duplicateJob) return;
+    const trimmedTitle = title.trim();
+    const trimmedDesc = description.trim();
+    const trimmedUrl = url.trim();
+    const trimmedBudget = budget.trim();
+    const trimmedNotes = clientNotes.trim();
+
+    if (!trimmedTitle && !trimmedDesc && !trimmedBudget && !trimmedNotes) {
+      setError(
+        'Enter updated description, budget, or client notes below to update the existing row, or click View Existing Audit.'
+      );
+      return;
+    }
+
+    onUpdateExistingJob(duplicateJob.id, {
+      title: trimmedTitle,
+      description: trimmedDesc,
+      url: trimmedUrl ? sanitizeExternalUrl(trimmedUrl) || duplicateJob.url : duplicateJob.url,
+      budget: trimmedBudget,
+      clientNotes: trimmedNotes,
+    });
+    resetForm();
+    onClose();
+  }
 
   function validateAndSubmit(analyzeImmediately: boolean, e?: FormEvent) {
     if (e) e.preventDefault();
+    if (duplicateJob) {
+      setError(
+        `Duplicate Job URL blocked — "${duplicateJob.title}" is already in your workspace. View its audit or update the existing row instead.`
+      );
+      return;
+    }
+
     const trimmedTitle = title.trim();
     const trimmedDesc = description.trim();
     const trimmedUrl = url.trim();
@@ -57,13 +123,13 @@ export function QuickAddModal({ isOpen, onClose, onAddJob }: QuickAddModalProps)
       analyzeImmediately
     );
 
-    setTitle('');
-    setDescription('');
-    setUrl('');
-    setBudget('');
-    setClientNotes('');
+    resetForm();
     onClose();
   }
+
+  const duplicateScoreLabel = duplicateJob?.analysis
+    ? `${duplicateJob.analysis.overallScore}/100`
+    : 'Unscored';
 
   return (
     <div
@@ -72,8 +138,8 @@ export function QuickAddModal({ isOpen, onClose, onAddJob }: QuickAddModalProps)
       aria-labelledby="quick-add-modal-title"
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs"
     >
-      <div className="w-full max-w-2xl bg-[#0F1520] border border-slate-700/80 rounded-lg overflow-hidden shadow-2xl">
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-800">
+      <div className="w-full max-w-2xl bg-[#0F1520] border border-slate-700/80 rounded-lg overflow-hidden shadow-2xl max-h-[92vh] flex flex-col">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-800 shrink-0">
           <div>
             <h2 id="quick-add-modal-title" className="text-lg font-semibold text-slate-100">
               Quick Add / Paste Upwork Job
@@ -92,7 +158,7 @@ export function QuickAddModal({ isOpen, onClose, onAddJob }: QuickAddModalProps)
           </button>
         </div>
 
-        <form onSubmit={(e) => validateAndSubmit(false, e)} className="p-6 space-y-4">
+        <form onSubmit={(e) => validateAndSubmit(false, e)} className="p-6 space-y-4 overflow-y-auto">
           {error && (
             <div
               role="alert"
@@ -130,10 +196,65 @@ export function QuickAddModal({ isOpen, onClose, onAddJob }: QuickAddModalProps)
               id="quick-job-url"
               type="url"
               value={url}
-              onChange={(e) => setUrl(e.target.value)}
+              onChange={(e) => {
+                setUrl(e.target.value);
+                if (error) setError(null);
+              }}
               placeholder="https://www.upwork.com/jobs/~01..."
-              className="w-full px-3 py-2 text-sm font-mono text-slate-100 bg-[#090D14] border border-slate-700/80 rounded-md placeholder:text-slate-500 focus:outline-none focus:border-emerald-400"
+              aria-invalid={Boolean(duplicateJob)}
+              className={`w-full px-3 py-2 text-sm font-mono text-slate-100 bg-[#090D14] border rounded-md placeholder:text-slate-500 focus:outline-none ${
+                duplicateJob
+                  ? 'border-amber-500/80 focus:border-amber-400'
+                  : 'border-slate-700/80 focus:border-emerald-400'
+              }`}
             />
+
+            {duplicateJob && (
+              <div
+                role="alert"
+                data-testid="quick-add-duplicate-banner"
+                className="mt-2.5 p-3.5 bg-amber-950/45 border border-amber-600/70 rounded-md space-y-2.5"
+              >
+                <div className="flex items-start gap-2.5">
+                  <AlertTriangle
+                    className="w-4 h-4 text-amber-400 shrink-0 mt-0.5"
+                    aria-hidden="true"
+                  />
+                  <div className="text-xs text-amber-100 leading-relaxed">
+                    <span className="font-semibold text-amber-300">
+                      Duplicate Job URL Detected
+                    </span>{' '}
+                    — Already in your workspace:{' '}
+                    <span className="font-semibold text-white">
+                      &ldquo;{duplicateJob.title}&rdquo;
+                    </span>{' '}
+                    <span className="font-mono text-amber-200/90">
+                      (Status: {duplicateJob.status}, Score: {duplicateScoreLabel})
+                    </span>
+                    .
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 pl-6">
+                  <button
+                    type="button"
+                    onClick={handleViewExisting}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-md transition-colors cursor-pointer"
+                  >
+                    <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>View Existing Audit</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleUpdateExisting}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-amber-100 bg-amber-900/60 hover:bg-amber-900/90 border border-amber-700/80 rounded-md transition-colors cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Update Existing Row</span>
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           <div>
@@ -199,14 +320,16 @@ export function QuickAddModal({ isOpen, onClose, onAddJob }: QuickAddModalProps)
             </button>
             <button
               type="submit"
-              className="px-4 py-2 text-xs font-semibold text-slate-100 bg-slate-700 hover:bg-slate-600 rounded-md transition-colors cursor-pointer"
+              disabled={Boolean(duplicateJob)}
+              className="px-4 py-2 text-xs font-semibold text-slate-100 bg-slate-700 hover:bg-slate-600 disabled:opacity-40 disabled:cursor-not-allowed rounded-md transition-colors cursor-pointer"
             >
               Add to Sheet
             </button>
             <button
               type="button"
+              disabled={Boolean(duplicateJob)}
               onClick={() => validateAndSubmit(true)}
-              className="px-4 py-2 text-xs font-semibold text-slate-950 bg-emerald-400 hover:bg-emerald-300 rounded-md transition-colors cursor-pointer"
+              className="px-4 py-2 text-xs font-semibold text-slate-950 bg-emerald-400 hover:bg-emerald-300 disabled:opacity-40 disabled:cursor-not-allowed rounded-md transition-colors cursor-pointer"
             >
               Add &amp; Analyze Now
             </button>
@@ -216,3 +339,4 @@ export function QuickAddModal({ isOpen, onClose, onAddJob }: QuickAddModalProps)
     </div>
   );
 }
+

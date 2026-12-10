@@ -1,5 +1,6 @@
-import { useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowDownToLine,
   ArrowUpFromLine,
   Check,
@@ -28,6 +29,8 @@ import type {
 } from '../types/jobs';
 import {
   filterJobs,
+  findDuplicateJobByUrl,
+  findDuplicateUrlGroups,
   getUnfamiliarToolsList,
   sanitizeExternalUrl,
 } from '../utils/jobLogic';
@@ -58,8 +61,10 @@ interface SpreadsheetViewProps {
   onDeleteJob: (id: string) => void;
   onDeleteSelected: (ids: string[]) => void;
   onClearAllJobs: () => void;
+  onRemoveDuplicates: () => void;
   onAnalyzeSingle: (jobId: string) => void;
   onAnalyzeBatch: (jobIds: string[]) => void;
+  onAnalyzeAllPending: () => void;
   onCancelBatch: () => void;
   batchProgress: BatchProgress;
   onImportExcel: (file: File) => void;
@@ -140,8 +145,10 @@ export function SpreadsheetView({
   onDeleteJob,
   onDeleteSelected,
   onClearAllJobs,
+  onRemoveDuplicates,
   onAnalyzeSingle,
   onAnalyzeBatch,
+  onAnalyzeAllPending,
   onCancelBatch,
   batchProgress,
   onImportExcel,
@@ -185,11 +192,23 @@ export function SpreadsheetView({
   const failedJobs = jobs.filter((j) => Boolean(j.errorMessage));
   const analyzedJobsCount = jobs.filter((j) => Boolean(j.analysis)).length;
 
+  const duplicateInfo = useMemo(() => findDuplicateUrlGroups(jobs), [jobs]);
+  const inlineDuplicateJob = useMemo(
+    () => findDuplicateJobByUrl(jobs, inlineUrl),
+    [jobs, inlineUrl]
+  );
+
   const rankByJobId = new Map(
     (ranking?.rankedJobs ?? []).map((item) => [item.jobId, item])
   );
 
   function handleSaveInlineRow() {
+    if (inlineDuplicateJob) {
+      setInlineError(
+        `Duplicate Job URL blocked — already exists as "${inlineDuplicateJob.title}".`
+      );
+      return;
+    }
     if (!inlineTitle.trim() || !inlineDesc.trim()) {
       setInlineError('Enter both Job Title and Job Description / Requirements.');
       return;
@@ -330,6 +349,20 @@ export function SpreadsheetView({
               <span>Export Jobs.xlsx</span>
             </button>
 
+            {duplicateInfo.redundantCount > 0 && (
+              <button
+                type="button"
+                disabled={batchProgress.active}
+                onClick={onRemoveDuplicates}
+                data-testid="remove-duplicates-btn"
+                title="Remove redundant duplicate URL rows while keeping the analyzed / most recent copy"
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-amber-200 bg-amber-950/70 hover:bg-amber-900/80 disabled:opacity-50 border border-amber-500/60 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
+                <span>Remove Duplicates ({duplicateInfo.redundantCount})</span>
+              </button>
+            )}
+
             {selectedIds.size > 0 ? (
               <>
                 <button
@@ -355,7 +388,7 @@ export function SpreadsheetView({
               <button
                 type="button"
                 disabled={batchProgress.active || pendingJobs.length === 0}
-                onClick={() => onAnalyzeBatch(pendingJobs.map((j) => j.id))}
+                onClick={onAnalyzeAllPending}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-950 bg-emerald-400 hover:bg-emerald-300 disabled:opacity-45 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Play className="w-3.5 h-3.5" aria-hidden="true" />
@@ -561,6 +594,39 @@ export function SpreadsheetView({
             </button>
           </div>
           {inlineError && <div className="text-xs text-rose-300">{inlineError}</div>}
+          {inlineDuplicateJob && (
+            <div
+              role="alert"
+              data-testid="inline-duplicate-banner"
+              className="px-3 py-2 bg-amber-950/50 border border-amber-600/70 rounded-md flex flex-wrap items-center justify-between gap-2 text-xs text-amber-100"
+            >
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" aria-hidden="true" />
+                <span>
+                  <span className="font-semibold text-amber-300">Duplicate URL Detected</span> —
+                  Already in workspace: &ldquo;{inlineDuplicateJob.title}&rdquo; (Status:{' '}
+                  {inlineDuplicateJob.status}, Score:{' '}
+                  {inlineDuplicateJob.analysis
+                    ? `${inlineDuplicateJob.analysis.overallScore}/100`
+                    : 'Unscored'}
+                  ).
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const existingId = inlineDuplicateJob.id;
+                  setShowInlineComposer(false);
+                  setInlineError(null);
+                  onOpenInspector(existingId);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded transition-colors cursor-pointer"
+              >
+                <Eye className="w-3 h-3" aria-hidden="true" />
+                <span>View Existing Audit</span>
+              </button>
+            </div>
+          )}
           <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
             <input
               type="text"
@@ -574,9 +640,17 @@ export function SpreadsheetView({
               type="url"
               aria-label="Inline Job URL"
               value={inlineUrl}
-              onChange={(e) => setInlineUrl(e.target.value)}
+              onChange={(e) => {
+                setInlineUrl(e.target.value);
+                if (inlineError) setInlineError(null);
+              }}
+              aria-invalid={Boolean(inlineDuplicateJob)}
               placeholder="Job URL (https://www.upwork.com/...)"
-              className="md:col-span-3 px-2.5 py-2 text-xs font-mono text-slate-100 bg-[#090D14] border border-slate-700 rounded focus:outline-none focus:border-emerald-400"
+              className={`md:col-span-3 px-2.5 py-2 text-xs font-mono text-slate-100 bg-[#090D14] border rounded focus:outline-none ${
+                inlineDuplicateJob
+                  ? 'border-amber-500/80 focus:border-amber-400'
+                  : 'border-slate-700 focus:border-emerald-400'
+              }`}
             />
             <input
               type="text"
@@ -605,8 +679,9 @@ export function SpreadsheetView({
             <div className="md:col-span-2 flex flex-col justify-end gap-2">
               <button
                 type="button"
+                disabled={Boolean(inlineDuplicateJob)}
                 onClick={handleSaveInlineRow}
-                className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-950 bg-emerald-400 hover:bg-emerald-300 rounded cursor-pointer"
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-950 bg-emerald-400 hover:bg-emerald-300 disabled:opacity-40 disabled:cursor-not-allowed rounded cursor-pointer"
               >
                 <Check className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Save Row</span>
@@ -702,6 +777,7 @@ export function SpreadsheetView({
                   const rankInfo = rankByJobId.get(job.id);
                   const isAnalyzing = job.status === 'Analyzing...';
                   const unfamiliarTools = getUnfamiliarToolsList(analysis);
+                  const isDuplicateUrl = duplicateInfo.duplicateRowIds.has(job.id);
                   const visibleNewTools = unfamiliarTools.allNewTools.slice(0, 3);
                   const remainingNewCount =
                     unfamiliarTools.allNewTools.length - visibleNewTools.length;
@@ -710,7 +786,11 @@ export function SpreadsheetView({
                     <tr
                       key={job.id}
                       className={`group transition-colors ${
-                        isSelected ? 'bg-emerald-950/20' : 'hover:bg-slate-800/35'
+                        isSelected
+                          ? 'bg-emerald-950/20'
+                          : isDuplicateUrl
+                            ? 'bg-amber-950/15 hover:bg-amber-950/25'
+                            : 'hover:bg-slate-800/35'
                       }`}
                     >
                       <td className="py-3 pl-4 pr-2 align-top">
@@ -761,19 +841,31 @@ export function SpreadsheetView({
                           <p className="text-xs text-slate-400 line-clamp-2 leading-relaxed">
                             {job.description}
                           </p>
-                          {unfamiliarTools.allNewTools.length > 0 && (
-                            <div className="pt-0.5">
-                              <span
-                                title={`Unfamiliar tools: ${unfamiliarTools.allNewTools.join(', ')}`}
-                                className={`inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-mono border rounded ${
-                                  unfamiliarTools.steepTools.length > 0
-                                    ? 'text-rose-200 bg-rose-950/55 border-rose-800/70'
-                                    : 'text-amber-200 bg-amber-950/55 border-amber-800/70'
-                                }`}
-                              >
-                                New Tools: {visibleNewTools.join(', ')}
-                                {remainingNewCount > 0 ? ` +${remainingNewCount}` : ''}
-                              </span>
+                          {(isDuplicateUrl || unfamiliarTools.allNewTools.length > 0) && (
+                            <div className="pt-0.5 flex flex-wrap items-center gap-1.5">
+                              {isDuplicateUrl && (
+                                <span
+                                  data-testid="duplicate-url-badge"
+                                  title="Another row in your workspace shares this canonical Job URL"
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-mono font-semibold text-amber-200 bg-amber-950/70 border border-amber-600/70 rounded"
+                                >
+                                  <AlertTriangle className="w-2.5 h-2.5 text-amber-400 shrink-0" aria-hidden="true" />
+                                  <span>Duplicate URL</span>
+                                </span>
+                              )}
+                              {unfamiliarTools.allNewTools.length > 0 && (
+                                <span
+                                  title={`Unfamiliar tools: ${unfamiliarTools.allNewTools.join(', ')}`}
+                                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-mono border rounded ${
+                                    unfamiliarTools.steepTools.length > 0
+                                      ? 'text-rose-200 bg-rose-950/55 border-rose-800/70'
+                                      : 'text-amber-200 bg-amber-950/55 border-amber-800/70'
+                                  }`}
+                                >
+                                  New Tools: {visibleNewTools.join(', ')}
+                                  {remainingNewCount > 0 ? ` +${remainingNewCount}` : ''}
+                                </span>
+                              )}
                             </div>
                           )}
                           {job.errorMessage && (

@@ -583,33 +583,192 @@ export function pruneRankingForDeletedJobs(
   };
 }
 
+/**
+ * Normalizes a job URL into a canonical duplicate-detection key.
+ * - Upwork postings containing a `~<alphanumeric>` token (even with different title slugs or query params)
+ *   normalize to `upwork:~<lowercase-id>`.
+ * - Other URLs strip protocol, leading `www.`, query string, hash fragment, and trailing slashes.
+ */
+export function normalizeJobUrlKey(rawUrl: string | undefined | null): string {
+  if (!rawUrl || typeof rawUrl !== 'string') return '';
+  const trimmed = rawUrl.trim().toLowerCase();
+  if (!trimmed) return '';
+
+  // Check path/base portion before `?` or `#` first so query params like `referrer_url_path`
+  // never override the actual posting's Upwork `~id`.
+  const withoutQueryOrHash = trimmed.split(/[?#]/)[0] ?? '';
+  const pathUpworkMatch = withoutQueryOrHash.match(/~[a-z0-9]+/i);
+  if (pathUpworkMatch) {
+    return `upwork:${pathUpworkMatch[0].toLowerCase()}`;
+  }
+
+  const fallbackUpworkMatch = trimmed.match(/~[a-z0-9]+/i);
+  if (fallbackUpworkMatch) {
+    return `upwork:${fallbackUpworkMatch[0].toLowerCase()}`;
+  }
+
+  const stripped = withoutQueryOrHash
+    .replace(/^https?:\/\//i, '')
+    .replace(/^www\./i, '')
+    .replace(/\/+$/, '');
+
+  return stripped;
+}
+
+function compareKeeperPriority(a: JobRow, b: JobRow): number {
+  // 1. Analyzed rows beat unanalyzed rows
+  const aAnalyzed = a.analysis ? 1 : 0;
+  const bAnalyzed = b.analysis ? 1 : 0;
+  if (aAnalyzed !== bAnalyzed) return bAnalyzed - aAnalyzed;
+
+  // 2. Applied rows beat non-Applied rows when analysis state ties
+  const aApplied = a.status === 'Applied' ? 1 : 0;
+  const bApplied = b.status === 'Applied' ? 1 : 0;
+  if (aApplied !== bApplied) return bApplied - aApplied;
+
+  // 3. Most recent analysis timestamp wins
+  const aAnalyzedTime = a.analysis?.analyzedAt ? Date.parse(a.analysis.analyzedAt) : 0;
+  const bAnalyzedTime = b.analysis?.analyzedAt ? Date.parse(b.analysis.analyzedAt) : 0;
+  if (Number.isFinite(aAnalyzedTime) && Number.isFinite(bAnalyzedTime) && aAnalyzedTime !== bAnalyzedTime) {
+    return bAnalyzedTime - aAnalyzedTime;
+  }
+
+  // 4. Most recent createdAt timestamp wins
+  const aCreated = a.createdAt ? Date.parse(a.createdAt) : 0;
+  const bCreated = b.createdAt ? Date.parse(b.createdAt) : 0;
+  if (Number.isFinite(aCreated) && Number.isFinite(bCreated) && aCreated !== bCreated) {
+    return bCreated - aCreated;
+  }
+
+  return 0;
+}
+
+/**
+ * Finds an existing job matching the canonical URL key (optionally excluding a specific job ID).
+ * When multiple duplicates already exist, returns the highest-priority representative (analyzed/most recent).
+ */
+export function findDuplicateJobByUrl(
+  jobs: JobRow[],
+  rawUrl: string | undefined | null,
+  excludeJobId?: string
+): JobRow | null {
+  const targetKey = normalizeJobUrlKey(rawUrl);
+  if (!targetKey) return null;
+
+  const matches = jobs.filter(
+    (job) => job.id !== excludeJobId && normalizeJobUrlKey(job.url) === targetKey
+  );
+  if (matches.length === 0) return null;
+  if (matches.length === 1) return matches[0];
+
+  return [...matches].sort(compareKeeperPriority)[0];
+}
+
+export interface DuplicateUrlAnalysis {
+  /** All row IDs that belong to any duplicate canonical URL group (used to render badges). */
+  duplicateRowIds: Set<string>;
+  /** Redundant row IDs to delete during 1-click deduplication (keeps best row per URL). */
+  redundantRowIds: Set<string>;
+  /** Number of redundant rows that would be removed. */
+  redundantCount: number;
+  /** Canonical URL key -> keeper row for each duplicate group. */
+  keepByKey: Map<string, JobRow>;
+}
+
+/**
+ * Identifies duplicate canonical URLs across the workspace and picks the best keeper row
+ * (analyzed / Applied / most recent) for each duplicate group.
+ */
+export function findDuplicateUrlGroups(jobs: JobRow[]): DuplicateUrlAnalysis {
+  const groups = new Map<string, JobRow[]>();
+  for (const job of jobs) {
+    const key = normalizeJobUrlKey(job.url);
+    if (!key) continue;
+    const list = groups.get(key);
+    if (list) list.push(job);
+    else groups.set(key, [job]);
+  }
+
+  const duplicateRowIds = new Set<string>();
+  const redundantRowIds = new Set<string>();
+  const keepByKey = new Map<string, JobRow>();
+
+  for (const [key, group] of groups.entries()) {
+    if (group.length < 2) continue;
+    const sorted = [...group].sort(compareKeeperPriority);
+    const keeper = sorted[0];
+    keepByKey.set(key, keeper);
+
+    for (const row of group) {
+      duplicateRowIds.add(row.id);
+      if (row.id !== keeper.id) {
+        redundantRowIds.add(row.id);
+      }
+    }
+  }
+
+  return {
+    duplicateRowIds,
+    redundantRowIds,
+    redundantCount: redundantRowIds.size,
+    keepByKey,
+  };
+}
+
+/**
+ * Filters a pending batch queue so any pending row whose canonical URL already matches an
+ * already-analyzed job (or an earlier pending job in the same batch) is skipped to save Gemini quota.
+ */
+export function planPendingBatchWithDuplicateGuard(
+  allJobs: JobRow[],
+  requestedPendingIds: string[]
+): { idsToAnalyze: string[]; skippedDuplicateIds: string[] } {
+  const jobById = new Map(allJobs.map((j) => [j.id, j]));
+  const coveredUrlKeys = new Set<string>();
+
+  for (const job of allJobs) {
+    if (!job.analysis) continue;
+    const key = normalizeJobUrlKey(job.url);
+    if (key) coveredUrlKeys.add(key);
+  }
+
+  const idsToAnalyze: string[] = [];
+  const skippedDuplicateIds: string[] = [];
+
+  for (const id of requestedPendingIds) {
+    const job = jobById.get(id);
+    if (!job) continue;
+    const key = normalizeJobUrlKey(job.url);
+    if (key && coveredUrlKeys.has(key)) {
+      skippedDuplicateIds.push(id);
+      continue;
+    }
+    if (key) {
+      coveredUrlKeys.add(key);
+    }
+    idsToAnalyze.push(id);
+  }
+
+  return { idsToAnalyze, skippedDuplicateIds };
+}
+
 export function normalizeJobIdentity(job: Pick<JobRow, 'url' | 'title'>): {
   urlKey: string | null;
   titleKey: string;
 } {
   const titleKey = (job.title || '').trim().toLowerCase().replace(/\s+/g, ' ');
-  const safeUrl = sanitizeExternalUrl(job.url);
+  const canonicalUrl = normalizeJobUrlKey(job.url);
 
-  if (!safeUrl) {
+  if (!canonicalUrl) {
     return { urlKey: null, titleKey };
   }
 
-  try {
-    const parsed = new URL(safeUrl);
-    const cleanPath = parsed.pathname.replace(/\/+$/, '');
-    const key =
-      cleanPath && cleanPath !== '/'
-        ? `${parsed.origin.toLowerCase()}${cleanPath.toLowerCase()}`
-        : `${parsed.origin.toLowerCase()}${cleanPath.toLowerCase()}${parsed.search.toLowerCase()}`;
-    return { urlKey: key, titleKey };
-  } catch {
-    return { urlKey: safeUrl.toLowerCase().replace(/\/+$/, ''), titleKey };
-  }
+  return { urlKey: canonicalUrl, titleKey };
 }
 
 /**
  * Deduplicates incoming imported jobs against existing jobs (and within the incoming file itself).
- * Matches by normalized URL when present, or normalized title when URL is absent.
+ * Matches by normalized canonical URL when present, or normalized title when URL is absent.
  */
 export function deduplicateImportedJobs(
   existingJobs: JobRow[],
@@ -659,5 +818,6 @@ export function deduplicateImportedJobs(
 
   return { uniqueIncoming, duplicateCount };
 }
+
 
 

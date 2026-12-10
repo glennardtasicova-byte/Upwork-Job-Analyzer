@@ -14,6 +14,7 @@ import type { GeminiModelId, JobRow, JobStatus, JobVerdict } from '../types/jobs
 import {
   checkUpworkCompliance,
   countWords,
+  findDuplicateJobByUrl,
   getUnfamiliarToolsList,
   sanitizeExternalUrl,
 } from '../utils/jobLogic';
@@ -21,6 +22,7 @@ import { ToolFamiliaritySection } from './ToolFamiliaritySection';
 
 interface DeepAnalysisDrawerProps {
   job: JobRow | null;
+  existingJobs: JobRow[];
   selectedModel: GeminiModelId;
   onClose: () => void;
   onUpdateJob: (id: string, patch: Partial<JobRow>) => void;
@@ -52,6 +54,7 @@ function getBarColor(score: number): string {
 
 export function DeepAnalysisDrawer({
   job,
+  existingJobs,
   selectedModel,
   onClose,
   onUpdateJob,
@@ -100,8 +103,11 @@ export function DeepAnalysisDrawer({
     }
   }
 
+  const editDuplicateJob = findDuplicateJobByUrl(existingJobs, editUrl, job.id);
+
   function handleSaveJobEdits() {
     if (!editTitle.trim() || !editDescription.trim()) return;
+    if (editDuplicateJob) return;
     onUpdateJob(job!.id, {
       title: editTitle.trim(),
       url: editUrl.trim() ? sanitizeExternalUrl(editUrl.trim()) || '' : '',
@@ -253,10 +259,28 @@ export function DeepAnalysisDrawer({
                   <label className="block text-xs text-slate-400 mb-1">Job URL</label>
                   <input
                     type="url"
+                    aria-label="Edit Job URL"
                     value={editUrl}
                     onChange={(e) => setEditUrl(e.target.value)}
-                    className="w-full px-3 py-1.5 text-xs font-mono text-slate-100 bg-[#090D14] border border-slate-700 rounded-md"
+                    aria-invalid={Boolean(editDuplicateJob)}
+                    className={`w-full px-3 py-1.5 text-xs font-mono text-slate-100 bg-[#090D14] border rounded-md focus:outline-none ${
+                      editDuplicateJob
+                        ? 'border-amber-500/80 focus:border-amber-400'
+                        : 'border-slate-700 focus:border-emerald-400'
+                    }`}
                   />
+                  {editDuplicateJob && (
+                    <div
+                      role="alert"
+                      data-testid="drawer-edit-duplicate-warning"
+                      className="mt-1.5 flex items-center gap-1.5 text-[11px] text-amber-300"
+                    >
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span>
+                        Duplicate URL — already used by &ldquo;{editDuplicateJob.title}&rdquo;.
+                      </span>
+                    </div>
+                  )}
                 </div>
                 <div>
                   <label className="block text-xs text-slate-400 mb-1">Budget / Rate</label>
@@ -298,8 +322,9 @@ export function DeepAnalysisDrawer({
                 </button>
                 <button
                   type="button"
+                  disabled={Boolean(editDuplicateJob)}
                   onClick={handleSaveJobEdits}
-                  className="px-3 py-1.5 text-xs font-semibold text-slate-950 bg-emerald-400 rounded-md cursor-pointer"
+                  className="px-3 py-1.5 text-xs font-semibold text-slate-950 bg-emerald-400 hover:bg-emerald-300 disabled:opacity-40 disabled:cursor-not-allowed rounded-md cursor-pointer"
                 >
                   Save Changes
                 </button>

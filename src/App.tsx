@@ -24,7 +24,10 @@ import type {
 import {
   computeKpiStats,
   deduplicateImportedJobs,
+  findDuplicateJobByUrl,
+  findDuplicateUrlGroups,
   generateJobId,
+  planPendingBatchWithDuplicateGuard,
   pruneRankingForDeletedJobs,
   resolveStoredProfile,
 } from './utils/jobLogic';
@@ -360,8 +363,52 @@ export default function App() {
   }, [jobs, ranking]);
 
   function handleUpdateJob(id: string, patch: Partial<JobRow>) {
+    if (patch.url && patch.url.trim()) {
+      const conflict = findDuplicateJobByUrl(jobsRef.current, patch.url, id);
+      if (conflict) {
+        showNotice(
+          `Duplicate URL blocked — already used by "${conflict.title}".`
+        );
+        return;
+      }
+    }
     setJobs((prev) => prev.map((j) => (j.id === id ? { ...j, ...patch } : j)));
     markLocalMutation();
+  }
+
+  function handleUpdateExistingFromQuickAdd(jobId: string, payload: NewJobPayload) {
+    const existing = jobsRef.current.find((j) => j.id === jobId);
+    if (!existing) return;
+
+    const patch: Partial<JobRow> = {};
+    if (payload.title) patch.title = payload.title;
+    if (payload.description) patch.description = payload.description;
+    if (payload.budget) patch.budget = payload.budget;
+    if (payload.clientNotes) patch.clientNotes = payload.clientNotes;
+
+    setJobs((prev) => prev.map((j) => (j.id === jobId ? { ...j, ...patch } : j)));
+    markLocalMutation();
+    showNotice(`Updated existing row "${patch.title || existing.title}" in place.`);
+  }
+
+  function handleRemoveDuplicates() {
+    const { redundantRowIds, redundantCount } = findDuplicateUrlGroups(jobsRef.current);
+    if (redundantCount === 0) return;
+
+    setJobs((prev) => prev.filter((j) => !redundantRowIds.has(j.id)));
+    setRanking((prev) => pruneRankingForDeletedJobs(prev, redundantRowIds));
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      for (const id of redundantRowIds) next.delete(id);
+      return next;
+    });
+    if (inspectedJobId && redundantRowIds.has(inspectedJobId)) {
+      setInspectedJobId(null);
+    }
+    markLocalMutation();
+    showNotice(
+      `Removed ${redundantCount} duplicate URL row${redundantCount === 1 ? '' : 's'} (kept analyzed / most recent copies).`
+    );
   }
 
   function handleDeleteJob(id: string) {
@@ -522,7 +569,47 @@ export default function App() {
     setSelectedIds(new Set());
   }
 
+  async function handleAnalyzeAllPending() {
+    if (batchProgress.active) return;
+    const pendingIds = jobsRef.current
+      .filter((j) => j.status === 'Pending')
+      .map((j) => j.id);
+    if (pendingIds.length === 0) return;
+
+    const { idsToAnalyze, skippedDuplicateIds } = planPendingBatchWithDuplicateGuard(
+      jobsRef.current,
+      pendingIds
+    );
+
+    if (idsToAnalyze.length === 0) {
+      if (skippedDuplicateIds.length > 0) {
+        showNotice(
+          `Skipped ${skippedDuplicateIds.length} duplicate URL(s) already analyzed — zero Gemini quota used.`
+        );
+      }
+      return;
+    }
+
+    await runBatchAnalysis(idsToAnalyze);
+
+    if (skippedDuplicateIds.length > 0) {
+      showNotice(
+        `Skipped ${skippedDuplicateIds.length} duplicate URL(s) already analyzed.`
+      );
+    }
+  }
+
   function handleAddJob(payload: NewJobPayload, analyzeImmediately = false) {
+    if (payload.url) {
+      const existing = findDuplicateJobByUrl(jobsRef.current, payload.url);
+      if (existing) {
+        showNotice(
+          `Duplicate Job URL blocked — already in workspace as "${existing.title}".`
+        );
+        return;
+      }
+    }
+
     const newJob: JobRow = {
       id: generateJobId(),
       title: payload.title,
@@ -681,8 +768,10 @@ export default function App() {
             onDeleteJob={handleDeleteJob}
             onDeleteSelected={handleDeleteSelected}
             onClearAllJobs={handleClearAllJobs}
+            onRemoveDuplicates={handleRemoveDuplicates}
             onAnalyzeSingle={(id) => void runSingleAnalysis(id)}
             onAnalyzeBatch={(ids) => void runBatchAnalysis(ids)}
+            onAnalyzeAllPending={() => void handleAnalyzeAllPending()}
             onCancelBatch={() => {
               cancelBatchRef.current = true;
             }}
@@ -730,8 +819,11 @@ export default function App() {
 
       <QuickAddModal
         isOpen={isQuickAddOpen}
+        existingJobs={jobs}
         onClose={() => setIsQuickAddOpen(false)}
         onAddJob={handleAddJob}
+        onViewExistingAudit={(jobId) => setInspectedJobId(jobId)}
+        onUpdateExistingJob={handleUpdateExistingFromQuickAdd}
       />
 
       <BackupApiKeysModal
@@ -746,6 +838,7 @@ export default function App() {
 
       <DeepAnalysisDrawer
         job={inspectedJob}
+        existingJobs={jobs}
         selectedModel={modelConfig.analysisModel}
         onClose={() => setInspectedJobId(null)}
         onUpdateJob={handleUpdateJob}
