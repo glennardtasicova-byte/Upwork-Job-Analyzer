@@ -7,6 +7,7 @@ import {
   analyzeSingleJob,
   formatGeminiError,
   getActiveModelConfig,
+  getEnvKeyMasked,
   rankAnalyzedJobs,
 } from './server/geminiService.ts';
 
@@ -24,23 +25,24 @@ async function startServer() {
     res.json(getActiveModelConfig());
   });
 
-  // Health endpoint
+  // Health endpoint (never exposes raw server API keys)
   app.get('/api/health', (_req, res) => {
+    const envKeyMasked = getEnvKeyMasked();
     res.json({
       ok: true,
-      hasApiKey: Boolean(
-        process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'
-      ),
+      hasApiKey: Boolean(envKeyMasked),
+      envKeyMasked,
       modelConfig: getActiveModelConfig(),
     });
   });
 
-  // Per-Job Deep Analysis (strictly uses GEMINI_MODEL from .env)
+  // Per-Job Deep Analysis (strictly uses GEMINI_MODEL from .env + automatic multi-key failover)
   app.post('/api/analyze-job', async (req, res) => {
     try {
-      const { job, profile } = req.body as {
+      const { job, profile, backupApiKeys } = req.body as {
         job?: Partial<JobRow>;
         profile?: CandidateProfile;
+        backupApiKeys?: unknown;
       };
 
       if (
@@ -61,7 +63,7 @@ async function startServer() {
         return;
       }
 
-      const analysis = await analyzeSingleJob({
+      const result = await analyzeSingleJob({
         job: {
           title: job.title.slice(0, 300),
           description: job.description.slice(0, 20000),
@@ -70,21 +72,31 @@ async function startServer() {
           clientNotes: typeof job.clientNotes === 'string' ? job.clientNotes.slice(0, 1000) : '',
         },
         profile,
+        backupApiKeys,
       });
 
-      res.json({ analysis });
+      res.json({
+        analysis: result.analysis,
+        keyUsed: result.keyUsed,
+        keyFailures: result.keyFailures,
+      });
     } catch (err: unknown) {
       const formatted = formatGeminiError(err);
-      res.status(formatted.status).json({ error: formatted.message });
+      res.status(formatted.status).json({
+        error: formatted.message,
+        allKeysExhausted: Boolean(formatted.allKeysExhausted),
+        keyFailures: formatted.keyFailures ?? [],
+      });
     }
   });
 
-  // Cross-Job Final Priority Ranker (strictly uses GEMINI_RANKING_MODEL || GEMINI_MODEL from .env)
+  // Cross-Job Final Priority Ranker (strictly uses GEMINI_RANKING_MODEL || GEMINI_MODEL from .env + automatic multi-key failover)
   app.post('/api/rank-jobs', async (req, res) => {
     try {
-      const { jobs, profile } = req.body as {
+      const { jobs, profile, backupApiKeys } = req.body as {
         jobs?: JobRow[];
         profile?: CandidateProfile;
+        backupApiKeys?: unknown;
       };
 
       if (!Array.isArray(jobs) || jobs.length === 0) {
@@ -102,15 +114,24 @@ async function startServer() {
         return;
       }
 
-      const ranking = await rankAnalyzedJobs({
+      const result = await rankAnalyzedJobs({
         jobs,
         profile,
+        backupApiKeys,
       });
 
-      res.json({ ranking });
+      res.json({
+        ranking: result.ranking,
+        keyUsed: result.keyUsed,
+        keyFailures: result.keyFailures,
+      });
     } catch (err: unknown) {
       const formatted = formatGeminiError(err);
-      res.status(formatted.status).json({ error: formatted.message });
+      res.status(formatted.status).json({
+        error: formatted.message,
+        allKeysExhausted: Boolean(formatted.allKeysExhausted),
+        keyFailures: formatted.keyFailures ?? [],
+      });
     }
   });
 

@@ -110,3 +110,45 @@ export interface KpiStats {
   applied: number;
   pending: number;
 }
+
+export interface BackupApiKeyItem {
+  id: string;
+  label: string;
+  key: string;
+  enabled: boolean;
+}
+
+export interface BackupApiKeyPayload {
+  id?: string;
+  label?: string;
+  key: string;
+}
+
+export type KeyFailureCode = 'quota' | 'auth' | 'not_found' | 'transient' | 'unknown';
+
+export interface KeyUsedMeta {
+  id: string;
+  label: string;
+  masked: string;
+  failedOver: boolean;
+  attemptedCount: number;
+  source: 'env' | 'backup';
+}
+
+export interface KeyFailureSummary {
+  id: string;
+  label: string;
+  masked: string;
+  reason: string;
+  code: KeyFailureCode;
+}
+
+export type KeySessionStatus = 'Ready' | 'Last Used' | 'Quota Hit' | 'Invalid Key';
+
+export interface ServerHealthResponse {
+  ok: boolean;
+  hasApiKey: boolean;
+  envKeyMasked?: string;
+  modelConfig: ServerModelConfig;
+}
+

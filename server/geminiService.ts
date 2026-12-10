@@ -3,6 +3,8 @@ import type {
   CandidateProfile,
   JobAnalysis,
   JobRow,
+  KeyFailureSummary,
+  KeyUsedMeta,
   PriorityRankingResult,
   ServerModelConfig,
 } from '../src/types/jobs.ts';
@@ -14,17 +16,17 @@ import {
   resolveEnvModelConfig,
   resolveThinkingForModel,
 } from '../src/utils/modelConfig.ts';
+import {
+  AllKeysExhaustedError,
+  KeyCooldownStore,
+  executeWithKeyFailover,
+  maskApiKeySuffix,
+  sanitizeSecretFromText,
+} from './keyPool.ts';
 
-function getAiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
-    const err = new Error(
-      'GEMINI_API_KEY is not configured. Please add your Gemini API key in Settings > Secrets or .env.'
-    ) as Error & { statusCode?: number };
-    err.statusCode = 400;
-    throw err;
-  }
+const keyCooldownStore = new KeyCooldownStore();
 
+function createAiClientForKey(apiKey: string): GoogleGenAI {
   return new GoogleGenAI({
     apiKey,
     httpOptions: {
@@ -33,6 +35,12 @@ function getAiClient(): GoogleGenAI {
       },
     },
   });
+}
+
+export function getEnvKeyMasked(): string | undefined {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') return undefined;
+  return maskApiKeySuffix(apiKey);
 }
 
 export function getActiveModelConfig(): ServerModelConfig {
@@ -105,7 +113,7 @@ function parseJsonSafely(text: string | undefined): Record<string, unknown> {
   }
 }
 
-async function withRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
+async function withTransientServerRetry<T>(fn: () => Promise<T>, maxRetries = 1): Promise<T> {
   let lastError: unknown;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
@@ -115,24 +123,40 @@ async function withRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
       const status =
         (err as { status?: number; statusCode?: number })?.status ??
         (err as { statusCode?: number })?.statusCode;
-      const retryable = status === 429 || (typeof status === 'number' && status >= 500);
-      if (!retryable || attempt === maxRetries) {
+      // Do NOT sleep/retry 429 on the same key so multi-key failover switches immediately
+      const retryableServerFault = typeof status === 'number' && status >= 500;
+      if (!retryableServerFault || attempt === maxRetries) {
         throw err;
       }
-      await new Promise((resolve) => setTimeout(resolve, 900 * Math.pow(2, attempt)));
+      await new Promise((resolve) => setTimeout(resolve, 650));
     }
   }
   throw lastError;
 }
 
-export function formatGeminiError(err: unknown): { status: number; message: string } {
+export function formatGeminiError(err: unknown): {
+  status: number;
+  message: string;
+  allKeysExhausted?: boolean;
+  keyFailures?: KeyFailureSummary[];
+} {
+  if (err instanceof AllKeysExhaustedError) {
+    return {
+      status: err.statusCode,
+      message: err.message,
+      allKeysExhausted: true,
+      keyFailures: err.failures,
+    };
+  }
+
   const e = err as { status?: number; statusCode?: number; message?: string };
-  const rawMessage = e?.message || 'Unexpected error calling Gemini API.';
+  const rawMessage = sanitizeSecretFromText(e?.message || 'Unexpected error calling Gemini API.');
   const status = e?.statusCode ?? e?.status ?? 500;
   const activeModel = getActiveModelConfig().analysisModel;
 
   if (
     status === 403 ||
+    status === 401 ||
     rawMessage.includes('PERMISSION_DENIED') ||
     rawMessage.includes('API_KEY_INVALID') ||
     rawMessage.includes('GEMINI_API_KEY')
@@ -140,13 +164,15 @@ export function formatGeminiError(err: unknown): { status: number; message: stri
     return {
       status: status === 403 ? 403 : 400,
       message:
-        'Gemini API key is missing or invalid. Please check GEMINI_API_KEY in Settings > Secrets or .env.',
+        'Gemini API key is missing or invalid. Check GEMINI_API_KEY in .env or add a Backup API Key.',
+      allKeysExhausted: true,
     };
   }
   if (status === 429 || rawMessage.includes('RESOURCE_EXHAUSTED')) {
     return {
       status: 429,
-      message: `Gemini API rate limit or quota reached for "${activeModel}". Wait a moment or update GEMINI_MODEL / billing API key in .env or Settings > Secrets.`,
+      message: `Gemini API rate limit or quota reached for "${activeModel}". Add a Backup API Key or wait a moment.`,
+      allKeysExhausted: true,
     };
   }
   if (status === 404 || rawMessage.includes('NOT_FOUND')) {
@@ -164,9 +190,13 @@ export function formatGeminiError(err: unknown): { status: number; message: stri
 export async function analyzeSingleJob(params: {
   job: Pick<JobRow, 'title' | 'description' | 'url' | 'budget' | 'clientNotes'>;
   profile: CandidateProfile;
-}): Promise<JobAnalysis> {
-  const ai = getAiClient();
-  const { job, profile } = params;
+  backupApiKeys?: unknown;
+}): Promise<{
+  analysis: JobAnalysis;
+  keyUsed: KeyUsedMeta;
+  keyFailures: KeyFailureSummary[];
+}> {
+  const { job, profile, backupApiKeys } = params;
   const { analysisModel: model } = getActiveModelConfig();
 
   const systemInstruction = `You are a brutally honest, senior Upwork bid strategist and technical architect evaluating an Upwork job posting for ${profile.name}.
@@ -302,24 +332,41 @@ Evaluate deeply across Technical Fit, Win Probability (explicitly factoring in 0
     },
   });
 
-  const response = await withRetry(() =>
-    ai.models.generateContent({
-      model,
-      contents: prompt,
-      config,
-    })
-  );
+  const { data: analysis, keyUsed, failures } = await executeWithKeyFailover({
+    envApiKey: process.env.GEMINI_API_KEY,
+    backupApiKeys,
+    cooldownStore: keyCooldownStore,
+    runWithKey: async (apiKey) => {
+      const ai = createAiClientForKey(apiKey);
+      const response = await withTransientServerRetry(() =>
+        ai.models.generateContent({
+          model,
+          contents: prompt,
+          config,
+        })
+      );
+      const parsed = parseJsonSafely(response.text);
+      return normalizeJobAnalysis(parsed, model);
+    },
+  });
 
-  const parsed = parseJsonSafely(response.text);
-  return normalizeJobAnalysis(parsed, model);
+  return {
+    analysis,
+    keyUsed,
+    keyFailures: failures,
+  };
 }
 
 export async function rankAnalyzedJobs(params: {
   jobs: JobRow[];
   profile: CandidateProfile;
-}): Promise<PriorityRankingResult> {
-  const ai = getAiClient();
-  const { jobs, profile } = params;
+  backupApiKeys?: unknown;
+}): Promise<{
+  ranking: PriorityRankingResult;
+  keyUsed: KeyUsedMeta;
+  keyFailures: KeyFailureSummary[];
+}> {
+  const { jobs, profile, backupApiKeys } = params;
   const { rankingModel: model } = getActiveModelConfig();
 
   const analyzedJobs = jobs.filter((j) => Boolean(j.analysis));
@@ -441,14 +488,27 @@ ${jobDigest}`;
     },
   });
 
-  const response = await withRetry(() =>
-    ai.models.generateContent({
-      model,
-      contents: prompt,
-      config,
-    })
-  );
+  const { data: ranking, keyUsed, failures } = await executeWithKeyFailover({
+    envApiKey: process.env.GEMINI_API_KEY,
+    backupApiKeys,
+    cooldownStore: keyCooldownStore,
+    runWithKey: async (apiKey) => {
+      const ai = createAiClientForKey(apiKey);
+      const response = await withTransientServerRetry(() =>
+        ai.models.generateContent({
+          model,
+          contents: prompt,
+          config,
+        })
+      );
+      const parsed = parseJsonSafely(response.text);
+      return normalizePriorityRanking(parsed, analyzedJobs, model);
+    },
+  });
 
-  const parsed = parseJsonSafely(response.text);
-  return normalizePriorityRanking(parsed, analyzedJobs, model);
+  return {
+    ranking,
+    keyUsed,
+    keyFailures: failures,
+  };
 }

@@ -1,10 +1,32 @@
 import type {
+  BackupApiKeyPayload,
   CandidateProfile,
   JobAnalysis,
   JobRow,
+  KeyFailureSummary,
+  KeyUsedMeta,
   PriorityRankingResult,
+  ServerHealthResponse,
   ServerModelConfig,
 } from '../types/jobs';
+
+export class ApiRequestError extends Error {
+  status: number;
+  allKeysExhausted: boolean;
+  keyFailures: KeyFailureSummary[];
+
+  constructor(
+    message: string,
+    status: number,
+    options?: { allKeysExhausted?: boolean; keyFailures?: KeyFailureSummary[] }
+  ) {
+    super(message);
+    this.name = 'ApiRequestError';
+    this.status = status;
+    this.allKeysExhausted = Boolean(options?.allKeysExhausted);
+    this.keyFailures = options?.keyFailures ?? [];
+  }
+}
 
 export async function fetchServerModelConfig(): Promise<ServerModelConfig> {
   const response = await fetch('/api/config');
@@ -14,10 +36,23 @@ export async function fetchServerModelConfig(): Promise<ServerModelConfig> {
   return (await response.json()) as ServerModelConfig;
 }
 
+export async function fetchServerHealth(): Promise<ServerHealthResponse> {
+  const response = await fetch('/api/health');
+  if (!response.ok) {
+    throw new Error(`Failed to fetch server health (${response.status})`);
+  }
+  return (await response.json()) as ServerHealthResponse;
+}
+
 export async function requestJobAnalysis(params: {
   job: JobRow;
   profile: CandidateProfile;
-}): Promise<JobAnalysis> {
+  backupApiKeys?: BackupApiKeyPayload[];
+}): Promise<{
+  analysis: JobAnalysis;
+  keyUsed?: KeyUsedMeta;
+  keyFailures: KeyFailureSummary[];
+}> {
   const response = await fetch('/api/analyze-job', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -30,42 +65,77 @@ export async function requestJobAnalysis(params: {
         clientNotes: params.job.clientNotes,
       },
       profile: params.profile,
+      backupApiKeys: params.backupApiKeys ?? [],
     }),
   });
 
   const data = (await response.json().catch(() => ({}))) as {
     analysis?: JobAnalysis;
+    keyUsed?: KeyUsedMeta;
+    keyFailures?: KeyFailureSummary[];
+    allKeysExhausted?: boolean;
     error?: string;
   };
 
   if (!response.ok || !data.analysis) {
-    throw new Error(data.error || `Analysis failed with status ${response.status}`);
+    throw new ApiRequestError(
+      data.error || `Analysis failed with status ${response.status}`,
+      response.status,
+      {
+        allKeysExhausted: data.allKeysExhausted,
+        keyFailures: data.keyFailures,
+      }
+    );
   }
 
-  return data.analysis;
+  return {
+    analysis: data.analysis,
+    keyUsed: data.keyUsed,
+    keyFailures: data.keyFailures ?? [],
+  };
 }
 
 export async function requestPriorityRanking(params: {
   jobs: JobRow[];
   profile: CandidateProfile;
-}): Promise<PriorityRankingResult> {
+  backupApiKeys?: BackupApiKeyPayload[];
+}): Promise<{
+  ranking: PriorityRankingResult;
+  keyUsed?: KeyUsedMeta;
+  keyFailures: KeyFailureSummary[];
+}> {
   const response = await fetch('/api/rank-jobs', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       jobs: params.jobs,
       profile: params.profile,
+      backupApiKeys: params.backupApiKeys ?? [],
     }),
   });
 
   const data = (await response.json().catch(() => ({}))) as {
     ranking?: PriorityRankingResult;
+    keyUsed?: KeyUsedMeta;
+    keyFailures?: KeyFailureSummary[];
+    allKeysExhausted?: boolean;
     error?: string;
   };
 
   if (!response.ok || !data.ranking) {
-    throw new Error(data.error || `Priority ranking failed with status ${response.status}`);
+    throw new ApiRequestError(
+      data.error || `Priority ranking failed with status ${response.status}`,
+      response.status,
+      {
+        allKeysExhausted: data.allKeysExhausted,
+        keyFailures: data.keyFailures,
+      }
+    );
   }
 
-  return data.ranking;
+  return {
+    ranking: data.ranking,
+    keyUsed: data.keyUsed,
+    keyFailures: data.keyFailures ?? [],
+  };
 }

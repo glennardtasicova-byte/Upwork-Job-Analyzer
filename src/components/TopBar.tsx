@@ -1,4 +1,4 @@
-import { Plus } from 'lucide-react';
+import { KeyRound, Plus } from 'lucide-react';
 
 export type ActiveTab = 'spreadsheet' | 'leaderboard' | 'profile';
 
@@ -6,6 +6,9 @@ interface TopBarProps {
   activeTab: ActiveTab;
   onSelectTab: (tab: ActiveTab) => void;
   onOpenQuickAdd: () => void;
+  onOpenBackupKeys: () => void;
+  hasEnvApiKey: boolean;
+  enabledBackupKeyCount: number;
   rankedCount: number;
 }
 
@@ -19,8 +22,19 @@ export function TopBar({
   activeTab,
   onSelectTab,
   onOpenQuickAdd,
+  onOpenBackupKeys,
+  hasEnvApiKey,
+  enabledBackupKeyCount,
   rankedCount,
 }: TopBarProps) {
+  const poolLabel = hasEnvApiKey
+    ? enabledBackupKeyCount > 0
+      ? `Server .env + ${enabledBackupKeyCount} Backup${enabledBackupKeyCount === 1 ? '' : 's'}`
+      : 'Server .env'
+    : enabledBackupKeyCount > 0
+      ? `${enabledBackupKeyCount} Backup${enabledBackupKeyCount === 1 ? '' : 's'}`
+      : '0 Keys';
+
   return (
     <header className="sticky top-0 z-30 bg-[#090D14]/95 backdrop-blur-sm border-b border-slate-800/80">
       <div className="max-w-[1600px] mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4 sm:gap-8">
@@ -71,8 +85,26 @@ export function TopBar({
           })}
         </nav>
 
-        {/* Zone 3: Single primary action */}
-        <div className="flex items-center shrink-0">
+        {/* Zone 3: Backup API Keys manager + primary Quick Add action */}
+        <div className="flex items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={onOpenBackupKeys}
+            className="inline-flex items-center gap-2 px-3 py-1.5 text-xs font-medium text-slate-200 bg-[#0F1520] hover:bg-slate-800 border border-slate-700/80 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400"
+          >
+            <KeyRound className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+            <span>Backup API Keys</span>
+            <span
+              className={`hidden sm:inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono rounded border ${
+                enabledBackupKeyCount > 0
+                  ? 'text-emerald-300 bg-emerald-950/70 border-emerald-800/70'
+                  : 'text-slate-400 bg-slate-900 border-slate-800'
+              }`}
+            >
+              {poolLabel}
+            </span>
+          </button>
+
           <button
             type="button"
             onClick={onOpenQuickAdd}

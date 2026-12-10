@@ -6,6 +6,7 @@ import { PriorityLeaderboardView } from './components/PriorityLeaderboardView';
 import { ProfileRubricView } from './components/ProfileRubricView';
 import { QuickAddModal, type NewJobPayload } from './components/QuickAddModal';
 import { DeepAnalysisDrawer } from './components/DeepAnalysisDrawer';
+import { BackupApiKeysModal } from './components/BackupApiKeysModal';
 import type { PendingImportState } from './components/WorkspaceModals';
 import {
   DEFAULT_PROFILE,
@@ -13,9 +14,13 @@ import {
   INITIAL_SEED_RANKING,
 } from './data/defaultProfile';
 import type {
+  BackupApiKeyItem,
   CandidateProfile,
   JobRow,
   JobStatus,
+  KeyFailureSummary,
+  KeySessionStatus,
+  KeyUsedMeta,
   PriorityRankingResult,
   ServerModelConfig,
 } from './types/jobs';
@@ -28,10 +33,17 @@ import {
 } from './utils/jobLogic';
 import { exportJobsToXlsx, parseImportedWorkbook } from './utils/excelEngine';
 import {
+  ApiRequestError,
+  fetchServerHealth,
   fetchServerModelConfig,
   requestJobAnalysis,
   requestPriorityRanking,
 } from './services/api';
+import {
+  loadBackupApiKeys,
+  saveBackupApiKeys,
+  toEnabledBackupPayloads,
+} from './services/backupKeysStorage';
 
 const STORAGE_KEYS = {
   JOBS: 'upwork_fit_engine_jobs_v1',
@@ -77,6 +89,11 @@ export default function App() {
     loadFromStorage<PriorityRankingResult | null>(STORAGE_KEYS.RANKING, INITIAL_SEED_RANKING)
   );
   const [modelConfig, setModelConfig] = useState<ServerModelConfig>(DEFAULT_MODEL_CONFIG);
+  const [hasEnvApiKey, setHasEnvApiKey] = useState<boolean>(true);
+  const [envKeyMasked, setEnvKeyMasked] = useState<string | undefined>(undefined);
+  const [backupKeys, setBackupKeys] = useState<BackupApiKeyItem[]>(() => loadBackupApiKeys());
+  const [isBackupKeysOpen, setIsBackupKeysOpen] = useState(false);
+  const [keyStatuses, setKeyStatuses] = useState<Record<string, KeySessionStatus>>({});
 
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [inspectedJobId, setInspectedJobId] = useState<string | null>(null);
@@ -93,8 +110,10 @@ export default function App() {
   const [isRankingLoading, setIsRankingLoading] = useState(false);
   const [rankingError, setRankingError] = useState<string | null>(null);
   const [importNotice, setImportNotice] = useState<string | null>(null);
+  const [failoverNotice, setFailoverNotice] = useState<string | null>(null);
   const [pendingImport, setPendingImport] = useState<PendingImportState | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
+  const failoverTimerRef = useRef<number | null>(null);
 
   function showNotice(message: string) {
     setImportNotice(message);
@@ -107,26 +126,85 @@ export default function App() {
     }, 6000);
   }
 
+  function showFailoverNotice(message: string) {
+    setFailoverNotice(message);
+    if (failoverTimerRef.current !== null) {
+      window.clearTimeout(failoverTimerRef.current);
+    }
+    failoverTimerRef.current = window.setTimeout(() => {
+      setFailoverNotice(null);
+      failoverTimerRef.current = null;
+    }, 8000);
+  }
+
+  function recordKeyOutcome(keyUsed?: KeyUsedMeta, keyFailures: KeyFailureSummary[] = []) {
+    if (!keyUsed && keyFailures.length === 0) return;
+
+    setKeyStatuses((prev) => {
+      const next: Record<string, KeySessionStatus> = { ...prev };
+      if (keyUsed) {
+        for (const [id, status] of Object.entries(next)) {
+          if (status === 'Last Used') {
+            next[id] = 'Ready';
+          }
+        }
+      }
+      for (const failure of keyFailures) {
+        if (failure.code === 'quota') {
+          next[failure.id] = 'Quota Hit';
+        } else if (failure.code === 'auth') {
+          next[failure.id] = 'Invalid Key';
+        }
+      }
+      if (keyUsed) {
+        next[keyUsed.id] = 'Last Used';
+      }
+      return next;
+    });
+
+    if (keyUsed?.failedOver) {
+      showFailoverNotice(`Switched automatically to ${keyUsed.label} (${keyUsed.masked})`);
+    }
+  }
+
   // Keep latest refs for async batch loops
   const jobsRef = useRef(jobs);
   jobsRef.current = jobs;
   const profileRef = useRef(profile);
   profileRef.current = profile;
+  const backupKeysRef = useRef(backupKeys);
+  backupKeysRef.current = backupKeys;
 
-  // Load authoritative .env Gemini model config from server
+  // Load authoritative .env Gemini model config & server primary key status
   useEffect(() => {
     let cancelled = false;
-    fetchServerModelConfig()
-      .then((cfg) => {
-        if (!cancelled) setModelConfig(cfg);
+    fetchServerHealth()
+      .then((health) => {
+        if (cancelled) return;
+        setHasEnvApiKey(Boolean(health.hasApiKey));
+        setEnvKeyMasked(health.envKeyMasked);
+        if (health.modelConfig) {
+          setModelConfig(health.modelConfig);
+        }
       })
       .catch(() => {
-        // Retain default display fallback if health check unavailable during boot
+        fetchServerModelConfig()
+          .then((cfg) => {
+            if (!cancelled) setModelConfig(cfg);
+          })
+          .catch(() => {
+            // Retain default display fallback if unavailable during boot
+          });
       });
     return () => {
       cancelled = true;
     };
   }, []);
+
+  // Persist backup API keys in dedicated localStorage key
+  useEffect(() => {
+    saveBackupApiKeys(backupKeys);
+  }, [backupKeys]);
 
   // Persist to localStorage
   useEffect(() => {
@@ -249,10 +327,13 @@ export default function App() {
     );
 
     try {
-      const analysis = await requestJobAnalysis({
+      const { analysis, keyUsed, keyFailures } = await requestJobAnalysis({
         job: targetJob,
         profile: profileRef.current,
+        backupApiKeys: toEnabledBackupPayloads(backupKeysRef.current),
       });
+
+      recordKeyOutcome(keyUsed, keyFailures);
 
       setJobs((prev) =>
         prev.map((j) =>
@@ -267,6 +348,9 @@ export default function App() {
         )
       );
     } catch (err: unknown) {
+      if (err instanceof ApiRequestError && err.keyFailures.length > 0) {
+        recordKeyOutcome(undefined, err.keyFailures);
+      }
       const message = err instanceof Error ? err.message : 'Failed to analyze job.';
       setJobs((prev) =>
         prev.map((j) =>
@@ -345,13 +429,18 @@ export default function App() {
     setRankingError(null);
 
     try {
-      const result = await requestPriorityRanking({
+      const { ranking: result, keyUsed, keyFailures } = await requestPriorityRanking({
         jobs: analyzedJobs,
         profile: profileRef.current,
+        backupApiKeys: toEnabledBackupPayloads(backupKeysRef.current),
       });
+      recordKeyOutcome(keyUsed, keyFailures);
       setRanking(result);
       setActiveTab('leaderboard');
     } catch (err: unknown) {
+      if (err instanceof ApiRequestError && err.keyFailures.length > 0) {
+        recordKeyOutcome(undefined, err.keyFailures);
+      }
       const message = err instanceof Error ? err.message : 'Failed to generate priority ranking.';
       setRankingError(message);
       setActiveTab('leaderboard');
@@ -434,12 +523,20 @@ export default function App() {
     exportJobsToXlsx(jobs, ranking, 'Jobs.xlsx');
   }
 
+  const enabledBackupKeyCount = useMemo(
+    () => backupKeys.filter((k) => k.enabled).length,
+    [backupKeys]
+  );
+
   return (
     <div className="min-h-screen bg-[#090D14] text-slate-100 flex flex-col">
       <TopBar
         activeTab={activeTab}
         onSelectTab={setActiveTab}
         onOpenQuickAdd={() => setIsQuickAddOpen(true)}
+        onOpenBackupKeys={() => setIsBackupKeysOpen(true)}
+        hasEnvApiKey={hasEnvApiKey}
+        enabledBackupKeyCount={enabledBackupKeyCount}
         rankedCount={validRankedCount}
       />
 
@@ -475,7 +572,9 @@ export default function App() {
             onGenerateRanking={() => void handleGeneratePriorityRanking()}
             isRankingLoading={isRankingLoading}
             onOpenQuickAdd={() => setIsQuickAddOpen(true)}
+            onOpenBackupKeys={() => setIsBackupKeysOpen(true)}
             importNotice={importNotice}
+            failoverNotice={failoverNotice}
           />
         )}
 
@@ -490,6 +589,8 @@ export default function App() {
             onOpenInspector={(id) => setInspectedJobId(id)}
             onUpdateJobStatus={(id, status) => handleUpdateJob(id, { status })}
             onExportExcel={handleExportExcel}
+            onOpenBackupKeys={() => setIsBackupKeysOpen(true)}
+            failoverNotice={failoverNotice}
           />
         )}
 
@@ -502,6 +603,16 @@ export default function App() {
         isOpen={isQuickAddOpen}
         onClose={() => setIsQuickAddOpen(false)}
         onAddJob={handleAddJob}
+      />
+
+      <BackupApiKeysModal
+        isOpen={isBackupKeysOpen}
+        onClose={() => setIsBackupKeysOpen(false)}
+        hasEnvApiKey={hasEnvApiKey}
+        envKeyMasked={envKeyMasked}
+        backupKeys={backupKeys}
+        onChangeBackupKeys={setBackupKeys}
+        keyStatuses={keyStatuses}
       />
 
       <DeepAnalysisDrawer

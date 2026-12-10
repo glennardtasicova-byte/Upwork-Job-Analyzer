@@ -5,6 +5,7 @@ import {
   Check,
   ExternalLink,
   Eye,
+  KeyRound,
   Loader2,
   Play,
   Plus,
@@ -63,7 +64,9 @@ interface SpreadsheetViewProps {
   onGenerateRanking: () => void;
   isRankingLoading: boolean;
   onOpenQuickAdd: () => void;
+  onOpenBackupKeys: () => void;
   importNotice: string | null;
+  failoverNotice: string | null;
 }
 
 type FilterTab = 'All' | JobStatus | 'STRONG FIT' | 'SKIP';
@@ -138,7 +141,9 @@ export function SpreadsheetView({
   onGenerateRanking,
   isRankingLoading,
   onOpenQuickAdd,
+  onOpenBackupKeys,
   importNotice,
+  failoverNotice,
 }: SpreadsheetViewProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -382,6 +387,17 @@ export function SpreadsheetView({
         </div>
       )}
 
+      {/* Automatic API key failover notice */}
+      {failoverNotice && (
+        <div
+          role="status"
+          className="px-4 py-2.5 text-xs text-cyan-200 bg-cyan-950/60 border border-cyan-800/70 rounded-md flex items-center gap-2"
+        >
+          <KeyRound className="w-3.5 h-3.5 text-cyan-400 shrink-0" aria-hidden="true" />
+          <span>{failoverNotice}</span>
+        </div>
+      )}
+
       {/* Sequential Batch Progress Bar */}
       {batchProgress.active && (
         <div
@@ -420,24 +436,34 @@ export function SpreadsheetView({
         </div>
       )}
 
-      {/* Retry failed rows bar */}
+      {/* Retry failed rows bar with 1-click Add Backup API Key shortcut */}
       {!batchProgress.active && failedJobs.length > 0 && (
         <div
           role="alert"
           className="px-4 py-3 bg-rose-950/40 border border-rose-800/70 rounded-lg flex flex-wrap items-center justify-between gap-3"
         >
-          <div className="text-xs text-rose-200">
+          <div className="text-xs text-rose-200 flex-1 min-w-[220px]">
             <span className="font-semibold">{failedJobs.length} job(s) failed analysis:</span>{' '}
             {failedJobs[0].errorMessage}
           </div>
-          <button
-            type="button"
-            onClick={() => onAnalyzeBatch(failedJobs.map((j) => j.id))}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-rose-100 bg-rose-900/70 hover:bg-rose-800 rounded-md cursor-pointer"
-          >
-            <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Retry Failed ({failedJobs.length})</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={onOpenBackupKeys}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-950 bg-emerald-400 hover:bg-emerald-300 rounded-md transition-colors cursor-pointer"
+            >
+              <KeyRound className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Add Backup API Key</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onAnalyzeBatch(failedJobs.map((j) => j.id))}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-rose-100 bg-rose-900/70 hover:bg-rose-800 rounded-md cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Retry Failed ({failedJobs.length})</span>
+            </button>
+          </div>
         </div>
       )}
 
