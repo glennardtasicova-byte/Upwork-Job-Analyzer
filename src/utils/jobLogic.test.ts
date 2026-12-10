@@ -202,28 +202,44 @@ test('resolveThinkingForModel uses thinkingBudget for 2.5 and thinkingLevel for 
   assert.equal(g4.thinkingBudget, undefined);
 });
 
-test('DEFAULT_PROFILE contains full 12-module GlennBot specs and keeps SYS-01..SYS-04 intact', () => {
+test('DEFAULT_PROFILE contains full 12-module GlennBot specs, Multilingual AI, and keeps SYS-01..SYS-04 intact', () => {
   assert.ok(DEFAULT_PROFILE.coreTechStack.includes('SQLite Failover'));
   assert.ok(DEFAULT_PROFILE.coreTechStack.includes('Linux Ubuntu VPS DevOps'));
+  assert.ok(
+    DEFAULT_PROFILE.coreTechStack.includes(
+      'Multilingual / Bilingual AI Auto-Detection (English, Arabic, Spanish, French, Tagalog, etc.)'
+    )
+  );
   assert.ok(DEFAULT_PROFILE.evaluationRubricNotes.includes('self-hosting n8n'));
   assert.equal(DEFAULT_PROFILE.liveSystems.length, 5);
   assert.deepEqual(
     DEFAULT_PROFILE.liveSystems.map((s) => s.code),
     ['SYS-01', 'SYS-02', 'SYS-03', 'SYS-04', 'GlennBot']
   );
+  const sys02 = DEFAULT_PROFILE.liveSystems.find((s) => s.id === 'sys-02');
+  assert.ok(sys02?.summary.includes('multilingual/bilingual'));
+  assert.ok(sys02?.summary.includes('Arabic'));
   const glennbot = DEFAULT_PROFILE.liveSystems.find((s) => s.id === 'glennbot');
   assert.ok(glennbot?.summary.includes('Create Post Studio'));
   assert.ok(glennbot?.summary.includes('gb_live_*'));
   assert.ok(glennbot?.proofImpact.includes('12 enterprise modules'));
 });
 
-test('resolveStoredProfile auto-upgrades v1 cached profile to v2 GlennBot specs while preserving custom edits', () => {
-  const legacyV1 = JSON.stringify({
+test('resolveStoredProfile auto-upgrades v1/v2 cached profiles to v3 Multilingual AI + GlennBot specs while preserving custom edits', () => {
+  const legacyV2 = JSON.stringify({
     name: 'Glennard Tasico',
     targetRate: '$25/hr custom rate',
-    coreTechStack: 'Old short stack',
+    coreTechStack: 'Old stack without multilingual AI',
     evaluationRubricNotes: 'Old rubric',
     liveSystems: [
+      {
+        id: 'sys-02',
+        code: 'SYS-02',
+        name: '24/7 Omnichannel Inbox & AI Auto-Responder',
+        summary: 'Old SYS-02 summary without multilingual.',
+        stack: 'Old stack',
+        proofImpact: 'Old impact',
+      },
       {
         id: 'glennbot',
         code: 'GlennBot',
@@ -243,19 +259,21 @@ test('resolveStoredProfile auto-upgrades v1 cached profile to v2 GlennBot specs 
     ],
   });
 
-  const upgraded = resolveStoredProfile(null, legacyV1, DEFAULT_PROFILE);
+  const upgraded = resolveStoredProfile(null, legacyV2, DEFAULT_PROFILE);
   assert.equal(upgraded.targetRate, '$25/hr custom rate');
   assert.equal(upgraded.coreTechStack, DEFAULT_PROFILE.coreTechStack);
   assert.equal(upgraded.evaluationRubricNotes, DEFAULT_PROFILE.evaluationRubricNotes);
   assert.equal(upgraded.liveSystems.length, 6);
+  const sys02 = upgraded.liveSystems.find((s) => s.id === 'sys-02');
+  assert.ok(sys02?.summary.includes('multilingual/bilingual'));
   const glennbot = upgraded.liveSystems.find((s) => s.id === 'glennbot');
   assert.ok(glennbot?.summary.includes('Create Post Studio'));
   assert.ok(upgraded.liveSystems.some((s) => s.id === 'sys-custom-1'));
 
-  // When v2 is already saved, return v2 directly
-  const customV2 = JSON.stringify({ ...DEFAULT_PROFILE, targetRate: '$30/hr' });
-  const loadedV2 = resolveStoredProfile(customV2, legacyV1, DEFAULT_PROFILE);
-  assert.equal(loadedV2.targetRate, '$30/hr');
+  // When v3 is already saved, return v3 directly
+  const customV3 = JSON.stringify({ ...DEFAULT_PROFILE, targetRate: '$30/hr' });
+  const loadedV3 = resolveStoredProfile(customV3, legacyV2, DEFAULT_PROFILE);
+  assert.equal(loadedV3.targetRate, '$30/hr');
 });
 
 test('pruneRankingForDeletedJobs removes deleted IDs, renumbers 1..N, and clears when empty', () => {

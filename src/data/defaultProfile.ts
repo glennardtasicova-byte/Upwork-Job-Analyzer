@@ -9,7 +9,7 @@ export const DEFAULT_PROFILE: CandidateProfile = {
   engineeringBackground:
     'BEng Industrial Engineering + 11+ years at Epson Precision (Operations Supervisor, Process Automation Lead, Senior Engineer / Data Analyst, Kaizen, CAPA, capacity forecasting, supplier reporting)',
   coreTechStack:
-    'Python, FastAPI, SQLAlchemy, PostgreSQL (Supabase), SQLite Failover, JavaScript (ES6+), HTML5, Tailwind CSS, Jinja2, Node.js, Express, n8n (Self-Hosted & Webhook Orchestration), Google Gemini API, REST APIs (/api/v1), Webhooks, APScheduler, ThreadPoolExecutor & Atomic Deduplication Locks, RBAC & Scoped API Keys (X-API-Key / Bearer), Google Drive API v3, openpyxl (2-Way Excel Engine with =SUM/=VLOOKUP/=XLOOKUP/=FILTER), Composio OAuth (Gmail, Google Calendar/Meet, MS Outlook/Teams, Zoom, Google Contacts), IMAP/SMTP, PayPal REST API v2, Zernio Social API (FB, IG, TikTok, YouTube), TextBee SMS Gateway, WhatsApp & Telegram Bridges, Cloudinary, Chunked Media Uploads, Linux Ubuntu VPS DevOps (Hetzner, Render, systemd, Caddy, Nginx, SSL/HTTPS)',
+    'Python, FastAPI, SQLAlchemy, PostgreSQL (Supabase), SQLite Failover, JavaScript (ES6+), HTML5, Tailwind CSS, Jinja2, Node.js, Express, n8n (Self-Hosted & Webhook Orchestration), Google Gemini API, Multilingual / Bilingual AI Auto-Detection (English, Arabic, Spanish, French, Tagalog, etc.), REST APIs (/api/v1), Webhooks, APScheduler, ThreadPoolExecutor & Atomic Deduplication Locks, RBAC & Scoped API Keys (X-API-Key / Bearer), Google Drive API v3, openpyxl (2-Way Excel Engine with =SUM/=VLOOKUP/=XLOOKUP/=FILTER), Composio OAuth (Gmail, Google Calendar/Meet, MS Outlook/Teams, Zoom, Google Contacts), IMAP/SMTP, PayPal REST API v2, Zernio Social API (FB, IG, TikTok, YouTube), TextBee SMS Gateway, WhatsApp & Telegram Bridges, Cloudinary, Chunked Media Uploads, Linux Ubuntu VPS DevOps (Hetzner, Render, systemd, Caddy, Nginx, SSL/HTTPS)',
   portfolioUrl: 'https://glennard-tasico.2.29.196.54.sslip.io/upwork#interactive-widgets',
   complianceRule:
     'STRICT Upwork compliance: NEVER include personal email, phone number, WhatsApp, Telegram, or any off-platform contact details in any generated proposal. Always direct clients to message via Upwork and inspect the Upwork-safe live portfolio link.',
@@ -30,8 +30,8 @@ export const DEFAULT_PROFILE: CandidateProfile = {
       code: 'SYS-02',
       name: '24/7 Omnichannel Inbox & AI Auto-Responder',
       summary:
-        'n8n + Supabase FIFO queue + Gemini AI + Google Drive 2-Way Excel (Script.xlsx / Conversations.xlsx) across FB, IG, TikTok, and Gmail.',
-      stack: 'n8n, Supabase PostgreSQL FIFO queue, Gemini API, Google Drive API, openpyxl',
+        'n8n + Supabase FIFO queue + Google Gemini AI with built-in automatic multilingual/bilingual language detection and response (English, Arabic, Spanish, Tagalog, Taglish, etc.) + Google Drive 2-Way Excel (Script.xlsx / Conversations.xlsx) across FB, IG, TikTok, and Gmail.',
+      stack: 'n8n, Supabase PostgreSQL FIFO queue, Gemini API (Multilingual/Bilingual AI), Google Drive API, openpyxl',
       proofImpact: 'Continuous 24/7 automated customer triage synced live to Excel workbooks',
     },
     {

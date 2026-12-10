@@ -466,38 +466,42 @@ export function generateJobId(): string {
 }
 
 /**
- * Loads the v2 profile if present, or cleanly auto-upgrades a cached v1 profile
- * with the latest GlennBot Automations specs while preserving custom user edits
- * (e.g. targetRate, custom live systems) and leaving saved Jobs/Rankings untouched.
+ * Loads the current (v3) profile if present, or cleanly auto-upgrades a cached v2/v1 profile
+ * with the latest Multilingual AI / SYS-02 and GlennBot Automations specs while preserving
+ * custom user edits (e.g. targetRate, custom live systems) and leaving saved Jobs/Rankings untouched.
  */
 export function resolveStoredProfile(
-  v2Raw: string | null,
-  v1Raw: string | null,
+  currentRaw: string | null,
+  legacyRaw: string | null,
   defaultProfile: CandidateProfile
 ): CandidateProfile {
-  if (v2Raw) {
+  if (currentRaw) {
     try {
-      const parsed = JSON.parse(v2Raw) as CandidateProfile;
+      const parsed = JSON.parse(currentRaw) as CandidateProfile;
       if (parsed && typeof parsed.name === 'string' && Array.isArray(parsed.liveSystems)) {
         return parsed;
       }
     } catch {
-      // Fall through to v1/default
+      // Fall through to legacy/default
     }
   }
 
-  if (v1Raw) {
+  if (legacyRaw) {
     try {
-      const prev = JSON.parse(v1Raw) as Partial<CandidateProfile>;
+      const prev = JSON.parse(legacyRaw) as Partial<CandidateProfile>;
       const defaultSystemIds = new Set(defaultProfile.liveSystems.map((s) => s.id));
       const customSystems = Array.isArray(prev.liveSystems)
         ? prev.liveSystems.filter((s) => s && !defaultSystemIds.has(s.id))
         : [];
 
       const upgradedGlennBot = defaultProfile.liveSystems.find((s) => s.id === 'glennbot');
+      const upgradedSys02 = defaultProfile.liveSystems.find((s) => s.id === 'sys-02');
       const mergedDefaultSystems = defaultProfile.liveSystems.map((defSys) => {
         if (defSys.id === 'glennbot' && upgradedGlennBot) {
           return upgradedGlennBot;
+        }
+        if (defSys.id === 'sys-02' && upgradedSys02) {
+          return upgradedSys02;
         }
         const existing = Array.isArray(prev.liveSystems)
           ? prev.liveSystems.find((s) => s.id === defSys.id)
