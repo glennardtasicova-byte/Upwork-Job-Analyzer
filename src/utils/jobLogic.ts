@@ -1,14 +1,19 @@
 import type {
   CandidateProfile,
+  EasyToLearnTool,
   GeminiModelId,
   JobAnalysis,
   JobRow,
   JobStatus,
   JobVerdict,
   KpiStats,
+  PlainEnglishJobGuide,
   PriorityRankedItem,
   PriorityRankingResult,
   PriorityTier,
+  SteepOrRiskyUnknownTool,
+  ToolFamiliarityAudit,
+  UnfamiliarToolGlossaryItem,
 } from '../types/jobs';
 
 export const ALLOWED_MODELS: GeminiModelId[] = ['gemini-2.5-pro', 'gemini-2.5-flash'];
@@ -134,12 +139,139 @@ function toStringArray(val: unknown): string[] {
     .filter(Boolean);
 }
 
+function toTrimmedString(val: unknown): string {
+  if (typeof val === 'string') return val.trim();
+  if (typeof val === 'number' || typeof val === 'boolean') return String(val).trim();
+  return '';
+}
+
+function normalizeToolFamiliarity(raw: unknown): ToolFamiliarityAudit | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+
+  const knownTools = toStringArray(obj.knownTools);
+
+  const easyToLearnTools: EasyToLearnTool[] = Array.isArray(obj.easyToLearnTools)
+    ? obj.easyToLearnTools
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+        .map((item) => ({
+          tool: toTrimmedString(item.tool),
+          analogy: toTrimmedString(item.analogy),
+          prepHours: toTrimmedString(item.prepHours) || '1–2 hrs',
+          howItConnects: toTrimmedString(item.howItConnects),
+        }))
+        .filter((item) => Boolean(item.tool))
+    : [];
+
+  const steepOrRiskyUnknowns: SteepOrRiskyUnknownTool[] = Array.isArray(obj.steepOrRiskyUnknowns)
+    ? obj.steepOrRiskyUnknowns
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+        .map((item) => ({
+          tool: toTrimmedString(item.tool),
+          whyHard: toTrimmedString(item.whyHard),
+          prepHours: toTrimmedString(item.prepHours) || '6+ hrs',
+        }))
+        .filter((item) => Boolean(item.tool))
+    : [];
+
+  if (
+    knownTools.length === 0 &&
+    easyToLearnTools.length === 0 &&
+    steepOrRiskyUnknowns.length === 0
+  ) {
+    return undefined;
+  }
+
+  return {
+    knownTools,
+    easyToLearnTools,
+    steepOrRiskyUnknowns,
+  };
+}
+
+function normalizePlainEnglishGuide(raw: unknown): PlainEnglishJobGuide | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+
+  const whatClientActuallyWants = toTrimmedString(obj.whatClientActuallyWants);
+  const unfamiliarToolGlossary: UnfamiliarToolGlossaryItem[] = Array.isArray(
+    obj.unfamiliarToolGlossary
+  )
+    ? obj.unfamiliarToolGlossary
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+        .map((item) => ({
+          term: toTrimmedString(item.term),
+          simpleMeaning: toTrimmedString(item.simpleMeaning),
+        }))
+        .filter((item) => Boolean(item.term && item.simpleMeaning))
+    : [];
+
+  const preInterviewPrepChecklist = toStringArray(obj.preInterviewPrepChecklist);
+
+  if (
+    !whatClientActuallyWants &&
+    unfamiliarToolGlossary.length === 0 &&
+    preInterviewPrepChecklist.length === 0
+  ) {
+    return undefined;
+  }
+
+  return {
+    whatClientActuallyWants,
+    unfamiliarToolGlossary,
+    preInterviewPrepChecklist,
+  };
+}
+
+export function getUnfamiliarToolsList(analysis?: JobAnalysis | null): {
+  easyTools: string[];
+  steepTools: string[];
+  allNewTools: string[];
+} {
+  const easyTools = (analysis?.toolFamiliarity?.easyToLearnTools ?? [])
+    .map((item) => item.tool.trim())
+    .filter(Boolean);
+  const steepTools = (analysis?.toolFamiliarity?.steepOrRiskyUnknowns ?? [])
+    .map((item) => item.tool.trim())
+    .filter(Boolean);
+
+  const seen = new Set<string>();
+  const allNewTools: string[] = [];
+  for (const name of [...steepTools, ...easyTools]) {
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    allNewTools.push(name);
+  }
+
+  return { easyTools, steepTools, allNewTools };
+}
+
+export function formatUnfamiliarToolsCell(analysis?: JobAnalysis | null): string {
+  const { easyTools, steepTools } = getUnfamiliarToolsList(analysis);
+  const parts: string[] = [];
+  if (steepTools.length > 0) {
+    parts.push(`Risky: ${steepTools.join(', ')}`);
+  }
+  if (easyTools.length > 0) {
+    parts.push(`Easy: ${easyTools.join(', ')}`);
+  }
+  return parts.join(' | ');
+}
+
 export function normalizeJobAnalysis(
   raw: Record<string, unknown>,
   modelUsed: GeminiModelId
 ): JobAnalysis {
   const rawSub = (raw.subScores as Record<string, unknown>) || {};
   const rawBid = (raw.bidStrategy as Record<string, unknown>) || {};
+  const hasFamiliarity =
+    raw.familiarityScore !== undefined &&
+    raw.familiarityScore !== null &&
+    raw.familiarityScore !== '';
+  const familiarityScore = hasFamiliarity ? clampScore(raw.familiarityScore) : undefined;
+  const toolFamiliarity = normalizeToolFamiliarity(raw.toolFamiliarity);
+  const plainEnglishGuide = normalizePlainEnglishGuide(raw.plainEnglishGuide);
 
   return {
     verdict: normalizeVerdict(raw.verdict),
@@ -150,6 +282,9 @@ export function normalizeJobAnalysis(
       connectsROI: clampScore(rawSub.connectsROI ?? raw.connectsROI),
       scopeClarity: clampScore(rawSub.scopeClarity ?? raw.scopeClarity),
     },
+    ...(familiarityScore !== undefined ? { familiarityScore } : {}),
+    ...(toolFamiliarity ? { toolFamiliarity } : {}),
+    ...(plainEnglishGuide ? { plainEnglishGuide } : {}),
     executiveSummary:
       typeof raw.executiveSummary === 'string' && raw.executiveSummary.trim()
         ? raw.executiveSummary.trim()

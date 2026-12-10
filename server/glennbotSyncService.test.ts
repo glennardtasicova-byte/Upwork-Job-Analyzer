@@ -252,3 +252,69 @@ test('loadJobsFromGlennBot returns connected: false cleanly when GLENNBOT_API_KE
   assert.equal(res.ranking, null);
   assert.match(res.message || '', /GLENNBOT_API_KEY not configured/);
 });
+
+test('buildSyncSheetPayloads writes Familiarity Score & Unfamiliar Tools to Sheet1 and preserves toolFamiliarity & plainEnglishGuide losslessly', () => {
+  const jobWithUnknowns = makeRichJob(
+    'job-fam-sync',
+    'HubSpot + Monday.com n8n Automation',
+    'https://www.upwork.com/jobs/~hubmon1',
+    76
+  );
+  jobWithUnknowns.analysis!.familiarityScore = 62;
+  jobWithUnknowns.analysis!.toolFamiliarity = {
+    knownTools: ['n8n', 'Python FastAPI'],
+    easyToLearnTools: [
+      {
+        tool: 'HubSpot',
+        analogy: 'Same CRM table pattern as GlennBot Contacts',
+        prepHours: '1.5 hrs',
+        howItConnects: 'Native n8n HubSpot node',
+      },
+      {
+        tool: 'Monday.com',
+        analogy: 'Structured board similar to Spread Sheet + Queue',
+        prepHours: '1.5 hrs',
+        howItConnects: 'GraphQL API / n8n Monday node',
+      },
+    ],
+    steepOrRiskyUnknowns: [],
+  };
+  jobWithUnknowns.analysis!.plainEnglishGuide = {
+    whatClientActuallyWants: 'I-sync ang bagong HubSpot deals papunta sa Monday.com board via n8n.',
+    unfamiliarToolGlossary: [
+      { term: 'Monday.com Board', simpleMeaning: 'Visual spreadsheet/task table organized in groups.' },
+    ],
+    preInterviewPrepChecklist: ['Create free HubSpot dev sandbox', 'Test Monday GraphQL token in n8n'],
+  };
+
+  const payloads = buildSyncSheetPayloads({
+    jobs: [jobWithUnknowns],
+    ranking: null,
+    syncedAt: '2026-12-10T02:40:00.000Z',
+  });
+
+  // Verify Sheet1 header & values include Familiarity Score (R) and Unfamiliar Tools (S)
+  assert.equal(payloads[0].cells.R1, 'Familiarity Score');
+  assert.equal(payloads[0].cells.S1, 'Unfamiliar Tools');
+  assert.equal(payloads[0].cells.R2, '62');
+  assert.equal(payloads[0].cells.S2, 'Easy: HubSpot, Monday.com');
+
+  const workbook: GlennBotWorkbook = {
+    title: 'Jobs.xlsx',
+    sheet_summaries: [
+      { name: SHEET_JOBS, cells: payloads[0].cells },
+      { name: SHEET_RANKING, cells: payloads[1].cells },
+      { name: SHEET_SYNC_META, cells: payloads[2].cells },
+    ],
+  };
+
+  const parsed = parseGlennBotWorkbook(workbook);
+  assert.equal(parsed.jobs.length, 1);
+  assert.equal(parsed.jobs[0].analysis?.familiarityScore, 62);
+  assert.equal(parsed.jobs[0].analysis?.toolFamiliarity?.easyToLearnTools.length, 2);
+  assert.equal(
+    parsed.jobs[0].analysis?.plainEnglishGuide?.preInterviewPrepChecklist.length,
+    2
+  );
+});
+

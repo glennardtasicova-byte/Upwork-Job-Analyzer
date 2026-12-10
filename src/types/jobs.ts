@@ -27,10 +27,43 @@ export interface SubScores {
   scopeClarity: number;
 }
 
+export interface EasyToLearnTool {
+  tool: string;
+  analogy: string;
+  prepHours: string;
+  howItConnects: string;
+}
+
+export interface SteepOrRiskyUnknownTool {
+  tool: string;
+  whyHard: string;
+  prepHours: string;
+}
+
+export interface ToolFamiliarityAudit {
+  knownTools: string[];
+  easyToLearnTools: EasyToLearnTool[];
+  steepOrRiskyUnknowns: SteepOrRiskyUnknownTool[];
+}
+
+export interface UnfamiliarToolGlossaryItem {
+  term: string;
+  simpleMeaning: string;
+}
+
+export interface PlainEnglishJobGuide {
+  whatClientActuallyWants: string;
+  unfamiliarToolGlossary: UnfamiliarToolGlossaryItem[];
+  preInterviewPrepChecklist: string[];
+}
+
 export interface JobAnalysis {
   verdict: JobVerdict;
   overallScore: number;
   subScores: SubScores;
+  familiarityScore?: number;
+  toolFamiliarity?: ToolFamiliarityAudit;
+  plainEnglishGuide?: PlainEnglishJobGuide;
   executiveSummary: string;
   matchedProof: string[];
   gapsAndTraps: string[];

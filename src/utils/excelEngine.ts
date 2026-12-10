@@ -1,6 +1,6 @@
 import * as XLSX from 'xlsx';
 import type { JobRow, JobStatus, PriorityRankingResult } from '../types/jobs';
-import { generateJobId } from './jobLogic';
+import { formatUnfamiliarToolsCell, generateJobId } from './jobLogic';
 
 function pickField(row: Record<string, unknown>, candidates: string[]): string {
   const normalizedEntries = Object.entries(row).map(([k, v]) => [
@@ -118,6 +118,8 @@ export function buildJobsWorkbook(
       'Win Probability': a ? a.subScores.winProbability : '',
       'Connects ROI': a ? a.subScores.connectsROI : '',
       'Scope Clarity': a ? a.subScores.scopeClarity : '',
+      'Familiarity Score': typeof a?.familiarityScore === 'number' ? a.familiarityScore : '',
+      'Unfamiliar Tools': formatUnfamiliarToolsCell(a),
       'Matched Proof': a ? a.matchedProof.join('\n• ') : '',
       'Gaps & Traps': a ? a.gapsAndTraps.join('\n• ') : '',
       'Red Flags': a ? a.redFlags.join('\n• ') : '',
@@ -143,6 +145,8 @@ export function buildJobsWorkbook(
             'Win Probability': '',
             'Connects ROI': '',
             'Scope Clarity': '',
+            'Familiarity Score': '',
+            'Unfamiliar Tools': '',
             'Matched Proof': '',
             'Gaps & Traps': '',
             'Red Flags': '',
@@ -165,6 +169,8 @@ export function buildJobsWorkbook(
     { wch: 15 }, // Win Probability
     { wch: 13 }, // Connects ROI
     { wch: 13 }, // Scope Clarity
+    { wch: 16 }, // Familiarity Score
+    { wch: 34 }, // Unfamiliar Tools
     { wch: 42 }, // Matched Proof
     { wch: 40 }, // Gaps & Traps
     { wch: 36 }, // Red Flags

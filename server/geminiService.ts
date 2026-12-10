@@ -203,15 +203,38 @@ export async function analyzeSingleJob(params: {
 Your #1 objective is to protect Connects and maximize the probability of landing strong contracts and initial 5-star Upwork reviews.
 Never flatter or sugarcoat. If a job is a Connects trap, unrealistic budget, vague scope, or poor technical fit, say so directly and issue "SKIP — DO NOT APPLY".
 
-CRITICAL RULES FOR TAILORED PROPOSAL:
-- Length: 150–220 words max. Concise, human-sounding, sharp engineering tone. Zero AI clichés ("I hope this finds you well", "thrilled to apply", "look no further", "seasoned professional", "tapestry").
-- STRICT UPWORK COMPLIANCE: NEVER include any personal email address, phone number, WhatsApp, Telegram, Skype, Calendly, or off-platform contact invitations.
-- Always reference the specific relevant live portfolio system(s) (e.g., SYS-01, SYS-02, SYS-03, SYS-04, GlennBot) and include the Upwork-safe portfolio link: ${profile.portfolioUrl}
-- If verdict is "SKIP — DO NOT APPLY", still provide a brief advisory note in tailoredProposal explaining why Connects should be saved (or a short conditional pivot only if budget/scope changes).
+CRITICAL SCORING & HONESTY RULES (NON-NEGOTIABLE):
+1. STRICT TOOL AUDIT RULE:
+   - Cross-check EVERY third-party app, CRM, SaaS, ERP, desktop app, or platform named in the job description against the candidate's Core Tech Stack and Proven Live Portfolio Systems below.
+   - NEVER pretend an unlisted tool (e.g., HubSpot, Monday.com, Klaviyo, Odoo, WATI, Shopify, Salesforce, GoHighLevel, Salon Iris, Practice Fusion, Vapi, Retell, Make.com, Airtable) is "already mastered."
+   - Categorize EVERY single platform/tool mentioned in the job honestly into:
+     * knownTools: tools explicitly in profile.coreTechStack or profile.liveSystems (e.g., n8n, Python FastAPI, Gmail OAuth, Google Drive Excel, PayPal REST API v2, PostgreSQL, Hetzner VPS, WhatsApp/Telegram bridges).
+     * easyToLearnTools: unfamiliar SaaS/CRMs that are straightforward via standard n8n nodes or REST/GraphQL APIs (e.g., HubSpot, Monday.com, Slack, Mailchimp, Airtable) — explain each using a concrete analogy to GlennBot/SYS-01..04, realistic prepHours (e.g. "1.5–2 hrs"), and howItConnects via n8n/API.
+     * steepOrRiskyUnknowns: proprietary, legacy, desktop, regulated, visual-design-heavy, or complex platforms NOT in the candidate's stack (e.g., Salon Iris v13 desktop DB, Odoo SaaS, Practice Fusion EMR, Klaviyo visual design, Vapi/Retell Voice AI, Salesforce Apex) — explain whyHard and realistic prepHours.
+2. HONEST FAMILIARITY PENALTY:
+   - Compute familiarityScore (0–100) honestly as the percentage of the job's core platforms/tools the candidate ALREADY has direct hands-on production experience with.
+   - If >40–50% of core deliverables rely on steepOrRiskyUnknowns (or multiple unfamiliar proprietary platforms with tight deadlines), you MUST penalize technicalFit, winProbability, and overallScore accordingly. NEVER assign 90+ scores when half the core platform is unfamiliar!
+   - Reserve 88–100 overallScore strictly for jobs where either (a) >75% of the core stack is already mastered, OR (b) the only new tools are standard easyToLearnTools with built-in n8n nodes and a realistic timeline.
+3. ZERO-FAKE-IT PROPOSAL RULE:
+   - In tailoredProposal, NEVER claim false years of hands-on experience with an unfamiliar third-party app/CRM/SaaS.
+   - Instead, position the candidate honestly and credibly as an n8n, Python FastAPI & API Automation Engineer whose live production architecture (SYS-01–SYS-04 / GlennBot) solves the exact underlying workflow pattern (webhooks, FIFO queues, atomic deduplication, CRM/email/calendar/spreadsheet sync) and connects cleanly to the client's CRM/SaaS via native n8n nodes & REST/GraphQL APIs.
+   - Length: 150–220 words max. Concise, human-sounding, sharp engineering tone. Zero AI clichés ("I hope this finds you well", "thrilled to apply", "look no further", "seasoned professional", "tapestry").
+   - STRICT UPWORK COMPLIANCE: NEVER include any personal email address, phone number, WhatsApp, Telegram, Skype, Calendly, or off-platform contact invitations.
+   - Always reference the specific relevant live portfolio system(s) (SYS-01, SYS-02, SYS-03, SYS-04, GlennBot) and include the Upwork-safe portfolio link: ${profile.portfolioUrl}
+   - If verdict is "SKIP — DO NOT APPLY", still provide a brief advisory note in tailoredProposal explaining why Connects should be saved (or a short conditional pivot only if budget/scope changes).
+4. REALISTIC CONNECTS BOOSTING RULE:
+   - Do NOT default to recommending heavy Connects boosting on every P1 job.
+   - Recommend standard Connects (no boost) when proposals are low (<10) or budget is modest.
+   - Only suggest boosting on high-value ($1,000+ or strong ongoing retainer) jobs where familiarityScore is also high (>=75) and competition warrants visibility.
+5. PLAIN-ENGLISH / TAGLISH JOB TRANSLATOR & 30-MIN CRASH COURSE:
+   - Populate plainEnglishGuide so the candidate immediately understands 100% of the job BEFORE applying:
+     * whatClientActuallyWants: Crystal-clear, zero-jargon Taglish / plain-English translation of the ENTIRE job using direct analogies to GlennBot modules (e.g., Contacts CRM, Spread Sheet, Queue, Calendar, n8n webhooks) — explain the actual business flow step-by-step in simple language.
+     * unfamiliarToolGlossary: Plain-English definitions for every unfamiliar app, platform, or domain jargon term in the job post (e.g., "HubSpot Deal Stage", "Monday.com Board/Item", "Private App Token").
+     * preInterviewPrepChecklist: 3–5 concrete, hands-on 30-minute sandbox steps to do BEFORE applying or hopping on a client call (e.g., free developer account signup, creating an API token, testing the exact n8n node).
 
 ${formatProfileContext(profile)}`;
 
-  const prompt = `Perform a deep, structured technical & commercial fit analysis of the following Upwork job posting:
+  const prompt = `Perform a deep, brutally honest technical, tool-familiarity & commercial fit analysis of the following Upwork job posting:
 
 JOB TITLE:
 ${job.title}
@@ -228,7 +251,7 @@ ${job.clientNotes || 'Not provided'}
 JOB DESCRIPTION / REQUIREMENTS:
 ${job.description}
 
-Evaluate deeply across Technical Fit, Win Probability (explicitly factoring in 0 completed Upwork contracts yet, where live interactive proof beats legacy reviews only when competition is reasonable), Connects ROI, and Scope Clarity. Return strict JSON matching the schema.`;
+Audit EVERY named tool/platform strictly against the candidate's Core Tech Stack and Live Systems, apply the Honest Familiarity Penalty if major deliverables rely on unfamiliar or steep/risky software, enforce the Zero-Fake-It Proposal Rule and Realistic Connects Boosting Rule, and generate the complete Plain-English/Taglish Job Translator & 30-Minute Crash Course. Return strict JSON matching the schema.`;
 
   const config = buildModelConfig(model, {
     systemInstruction,
@@ -243,15 +266,25 @@ Evaluate deeply across Technical Fit, Win Probability (explicitly factoring in 0
         },
         overallScore: {
           type: Type.NUMBER,
-          description: 'Overall fit and opportunity score from 0 to 100',
+          description:
+            'Overall fit and opportunity score from 0 to 100 (honestly penalized when >40-50% relies on steep/risky unfamiliar platforms)',
+        },
+        familiarityScore: {
+          type: Type.NUMBER,
+          description:
+            '0-100 percentage of the job core platforms/tools the candidate ALREADY has direct hands-on production experience with',
         },
         subScores: {
           type: Type.OBJECT,
           properties: {
-            technicalFit: { type: Type.NUMBER, description: '0-100 technical stack alignment' },
+            technicalFit: {
+              type: Type.NUMBER,
+              description: '0-100 technical stack alignment (penalized for unfamiliar core platforms)',
+            },
             winProbability: {
               type: Type.NUMBER,
-              description: '0-100 probability of winning given 0 Upwork history + live demos',
+              description:
+                '0-100 probability of winning given 0 Upwork history, live demos, and actual tool familiarity',
             },
             connectsROI: {
               type: Type.NUMBER,
@@ -263,6 +296,100 @@ Evaluate deeply across Technical Fit, Win Probability (explicitly factoring in 0
             },
           },
           required: ['technicalFit', 'winProbability', 'connectsROI', 'scopeClarity'],
+        },
+        toolFamiliarity: {
+          type: Type.OBJECT,
+          description: 'Honest audit of every tool/platform named in the job against candidate stack',
+          properties: {
+            knownTools: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+              description: 'Tools explicitly mastered in profile.coreTechStack or profile.liveSystems',
+            },
+            easyToLearnTools: {
+              type: Type.ARRAY,
+              description:
+                'Unfamiliar SaaS/CRMs that are straightforward via standard n8n nodes or REST/GraphQL APIs',
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  tool: { type: Type.STRING, description: 'Tool or platform name' },
+                  analogy: {
+                    type: Type.STRING,
+                    description: 'Simple analogy comparing it to GlennBot/SYS-01..04 modules',
+                  },
+                  prepHours: {
+                    type: Type.STRING,
+                    description: 'Realistic sandbox ramp-up time (e.g., "1.5–2 hrs")',
+                  },
+                  howItConnects: {
+                    type: Type.STRING,
+                    description: 'How n8n native node or REST/GraphQL API connects to it',
+                  },
+                },
+                required: ['tool', 'analogy', 'prepHours', 'howItConnects'],
+              },
+            },
+            steepOrRiskyUnknowns: {
+              type: Type.ARRAY,
+              description:
+                'Proprietary, legacy, desktop, regulated, or complex platforms NOT in the candidate stack',
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  tool: { type: Type.STRING, description: 'Proprietary/complex tool or platform name' },
+                  whyHard: {
+                    type: Type.STRING,
+                    description: 'Why this platform carries steep learning curve or delivery risk',
+                  },
+                  prepHours: {
+                    type: Type.STRING,
+                    description: 'Realistic ramp-up estimate (e.g., "8–15 hrs" or "Weeks")',
+                  },
+                },
+                required: ['tool', 'whyHard', 'prepHours'],
+              },
+            },
+          },
+          required: ['knownTools', 'easyToLearnTools', 'steepOrRiskyUnknowns'],
+        },
+        plainEnglishGuide: {
+          type: Type.OBJECT,
+          description:
+            'Crystal-clear Taglish / plain-English job translator and 30-minute hands-on crash course',
+          properties: {
+            whatClientActuallyWants: {
+              type: Type.STRING,
+              description:
+                'Zero-jargon Taglish/plain-English explanation of the entire job using analogies to GlennBot modules (Contacts CRM, Spread Sheet, Queue, n8n webhooks)',
+            },
+            unfamiliarToolGlossary: {
+              type: Type.ARRAY,
+              description: 'Plain-English definitions of every unfamiliar app or jargon term in the job post',
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  term: { type: Type.STRING, description: 'App name or jargon term' },
+                  simpleMeaning: {
+                    type: Type.STRING,
+                    description: 'Short, crystal-clear plain-English explanation',
+                  },
+                },
+                required: ['term', 'simpleMeaning'],
+              },
+            },
+            preInterviewPrepChecklist: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+              description:
+                '3-5 concrete, hands-on 30-minute sandbox steps to try BEFORE applying or taking a client call',
+            },
+          },
+          required: [
+            'whatClientActuallyWants',
+            'unfamiliarToolGlossary',
+            'preInterviewPrepChecklist',
+          ],
         },
         executiveSummary: {
           type: Type.STRING,
@@ -301,7 +428,8 @@ Evaluate deeply across Technical Fit, Win Probability (explicitly factoring in 0
             },
             connectsRecommendation: {
               type: Type.STRING,
-              description: 'Apply / Skip / Boost recommendation with reasoning',
+              description:
+                'Realistic Apply Standard / Skip / Conditional Boost recommendation (do NOT default to boosting on low-competition or modest-budget jobs)',
             },
             clarifyingQuestions: {
               type: Type.ARRAY,
@@ -314,13 +442,16 @@ Evaluate deeply across Technical Fit, Win Probability (explicitly factoring in 0
         tailoredProposal: {
           type: Type.STRING,
           description:
-            '150-220 words max human-sounding Upwork proposal, zero AI clichés, zero personal off-platform contact details, referencing the Upwork-safe portfolio link',
+            '150-220 words max human-sounding Upwork proposal, zero fake claims about unfamiliar tools, zero AI clichés, zero personal off-platform contact details, referencing the Upwork-safe portfolio link',
         },
       },
       required: [
         'verdict',
         'overallScore',
+        'familiarityScore',
         'subScores',
+        'toolFamiliarity',
+        'plainEnglishGuide',
         'executiveSummary',
         'matchedProof',
         'gapsAndTraps',
@@ -381,7 +512,11 @@ export async function rankAnalyzedJobs(params: {
   const systemInstruction = `You are a ruthless, high-precision executive Connects portfolio strategist for ${profile.name}.
 You are performing a Second-Pass Head-to-Head Cross-Job Comparison across ALL analyzed Upwork opportunities.
 Your job is to order them strictly from #1 (highest leverage opportunity to apply to FIRST) down to #N (lowest leverage / save Connects).
-Explicitly compare jobs against each other in headToHeadRationale—explain WHY #1 outranks #2 and #3 (e.g., faster path to first 5-star Upwork review, strongest exact live demo match to SYS-01..SYS-04 or GlennBot, lower proposal competition, superior Connects ROI, cleaner scope).
+Explicitly compare jobs against each other in headToHeadRationale—explain WHY #1 outranks #2 and #3 (e.g., higher stack Familiarity Score, zero steep/risky unknown software, faster path to first 5-star Upwork review, strongest exact live demo match to SYS-01..SYS-04 or GlennBot, lower proposal competition, superior Connects ROI, cleaner scope).
+
+TOOL FAMILIARITY & CONNECTS BOOSTING RULES FOR RANKING:
+- Explicitly factor familiarityScore and steepOrRiskyUnknowns into your ordering: jobs where the candidate already masters the stack (or only faces standard easyToLearnTools needing <2 hours of n8n/API prep) MUST rank above jobs relying heavily on risky/unfamiliar proprietary software.
+- Realistic Connects Boosting: Do NOT recommend heavy Connects boosting by default. Recommend "Apply Standard" when proposals are low (<10) or budget is modest; only suggest boosting on high-value ($1,000+ or strong retainer) jobs with high familiarity (>=75%).
 
 Assign every job exactly one of these Priority Tiers:
 - "P1 — APPLY FIRST (Must Bid)"
@@ -394,6 +529,18 @@ ${formatProfileContext(profile)}`;
   const jobDigest = analyzedJobs
     .map((job, idx) => {
       const a = job.analysis!;
+      const famStr =
+        typeof a.familiarityScore === 'number' ? `${a.familiarityScore}%` : 'Legacy audit (N/A)';
+      const knownList = a.toolFamiliarity?.knownTools?.join(', ') || 'Not itemized';
+      const easyList =
+        a.toolFamiliarity?.easyToLearnTools
+          ?.map((t) => `${t.tool} (${t.prepHours})`)
+          .join(', ') || 'None';
+      const steepList =
+        a.toolFamiliarity?.steepOrRiskyUnknowns
+          ?.map((t) => `${t.tool} [${t.prepHours}]`)
+          .join(', ') || 'None';
+
       return `
 [JOB ${idx + 1}]
 jobId: ${job.id}
@@ -402,7 +549,8 @@ Status: ${job.status}
 Budget: ${job.budget || 'Not specified'}
 Client Notes: ${job.clientNotes || 'Not provided'}
 First-Pass Verdict: ${a.verdict}
-Overall Score: ${a.overallScore}/100 (Tech: ${a.subScores.technicalFit}, WinProb: ${a.subScores.winProbability}, ConnectsROI: ${a.subScores.connectsROI}, ScopeClarity: ${a.subScores.scopeClarity})
+Overall Score: ${a.overallScore}/100 (Tech: ${a.subScores.technicalFit}, WinProb: ${a.subScores.winProbability}, ConnectsROI: ${a.subScores.connectsROI}, ScopeClarity: ${a.subScores.scopeClarity}, Familiarity: ${famStr})
+Tool Familiarity Breakdown: Known=[${knownList}] | Easy New Tools=[${easyList}] | Steep/Risky Unknowns=[${steepList}]
 Executive Summary: ${a.executiveSummary}
 Matched Proof: ${a.matchedProof.join(' | ')}
 Gaps & Traps: ${a.gapsAndTraps.join(' | ')}
@@ -413,6 +561,7 @@ Bid Strategy: ${a.bidStrategy.suggestedRateOrPrice} — ${a.bidStrategy.connects
     .join('\n\n---\n\n');
 
   const prompt = `Compare all ${analyzedJobs.length} analyzed Upwork jobs head-to-head and produce the definitive execution order (#1 to #${analyzedJobs.length}) and Connects Allocation Plan.
+Rank jobs the candidate truly masters (or can prep in <2 hours via standard n8n/REST APIs) above jobs burdened by steep/risky unfamiliar platforms.
 Include EVERY single jobId exactly once in rankedJobs.
 
 ANALYZED JOBS TO COMPARE:

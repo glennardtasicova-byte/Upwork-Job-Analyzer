@@ -26,7 +26,11 @@ import type {
   PriorityRankingResult,
   ServerModelConfig,
 } from '../types/jobs';
-import { filterJobs, sanitizeExternalUrl } from '../utils/jobLogic';
+import {
+  filterJobs,
+  getUnfamiliarToolsList,
+  sanitizeExternalUrl,
+} from '../utils/jobLogic';
 import type { NewJobPayload } from './QuickAddModal';
 import {
   DeleteConfirmModal,
@@ -697,6 +701,10 @@ export function SpreadsheetView({
                   const analysis = job.analysis;
                   const rankInfo = rankByJobId.get(job.id);
                   const isAnalyzing = job.status === 'Analyzing...';
+                  const unfamiliarTools = getUnfamiliarToolsList(analysis);
+                  const visibleNewTools = unfamiliarTools.allNewTools.slice(0, 3);
+                  const remainingNewCount =
+                    unfamiliarTools.allNewTools.length - visibleNewTools.length;
 
                   return (
                     <tr
@@ -753,6 +761,21 @@ export function SpreadsheetView({
                           <p className="text-xs text-slate-400 line-clamp-2 leading-relaxed">
                             {job.description}
                           </p>
+                          {unfamiliarTools.allNewTools.length > 0 && (
+                            <div className="pt-0.5">
+                              <span
+                                title={`Unfamiliar tools: ${unfamiliarTools.allNewTools.join(', ')}`}
+                                className={`inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-mono border rounded ${
+                                  unfamiliarTools.steepTools.length > 0
+                                    ? 'text-rose-200 bg-rose-950/55 border-rose-800/70'
+                                    : 'text-amber-200 bg-amber-950/55 border-amber-800/70'
+                                }`}
+                              >
+                                New Tools: {visibleNewTools.join(', ')}
+                                {remainingNewCount > 0 ? ` +${remainingNewCount}` : ''}
+                              </span>
+                            </div>
+                          )}
                           {job.errorMessage && (
                             <p className="text-[11px] text-rose-400">{job.errorMessage}</p>
                           )}
@@ -806,14 +829,30 @@ export function SpreadsheetView({
 
                       <td className="py-3 px-3 align-top text-right font-mono tabular-nums text-[11px]">
                         {analysis ? (
-                          <div className="inline-flex items-center gap-1.5 text-slate-300">
-                            <span title="Technical Fit">{analysis.subScores.technicalFit}</span>
-                            <span className="text-slate-600">/</span>
-                            <span title="Win Probability">{analysis.subScores.winProbability}</span>
-                            <span className="text-slate-600">/</span>
-                            <span title="Connects ROI">{analysis.subScores.connectsROI}</span>
-                            <span className="text-slate-600">/</span>
-                            <span title="Scope Clarity">{analysis.subScores.scopeClarity}</span>
+                          <div className="space-y-1">
+                            <div className="inline-flex items-center gap-1.5 text-slate-300">
+                              <span title="Technical Fit">{analysis.subScores.technicalFit}</span>
+                              <span className="text-slate-600">/</span>
+                              <span title="Win Probability">{analysis.subScores.winProbability}</span>
+                              <span className="text-slate-600">/</span>
+                              <span title="Connects ROI">{analysis.subScores.connectsROI}</span>
+                              <span className="text-slate-600">/</span>
+                              <span title="Scope Clarity">{analysis.subScores.scopeClarity}</span>
+                            </div>
+                            {typeof analysis.familiarityScore === 'number' && (
+                              <div
+                                title="Stack Familiarity Score"
+                                className={`text-[10px] font-mono tabular-nums ${
+                                  analysis.familiarityScore >= 75
+                                    ? 'text-emerald-400'
+                                    : analysis.familiarityScore >= 50
+                                      ? 'text-amber-300'
+                                      : 'text-rose-400'
+                                }`}
+                              >
+                                Fam {analysis.familiarityScore}%
+                              </div>
+                            )}
                           </div>
                         ) : (
                           <span className="text-slate-600">— / — / — / —</span>

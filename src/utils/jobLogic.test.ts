@@ -323,5 +323,117 @@ test('deduplicateImportedJobs skips matching URLs and normalized titles while ke
   assert.equal(duplicateCount, 3);
 });
 
+test('normalizeJobAnalysis normalizes toolFamiliarity & plainEnglishGuide and stays backward-compatible with legacy payloads', () => {
+  const full = normalizeJobAnalysis(
+    {
+      verdict: 'BORDERLINE — CONSIDER',
+      overallScore: 68,
+      familiarityScore: 112,
+      subScores: {
+        technicalFit: 65,
+        winProbability: 62,
+        connectsROI: 70,
+        scopeClarity: 78,
+      },
+      toolFamiliarity: {
+        knownTools: ['n8n', 'Python FastAPI', ' '],
+        easyToLearnTools: [
+          {
+            tool: 'HubSpot',
+            analogy: 'Same CRM table concept as GlennBot Contacts module',
+            prepHours: '1.5–2 hrs',
+            howItConnects: 'Native n8n HubSpot node + Private App Token',
+          },
+          { tool: '' },
+        ],
+        steepOrRiskyUnknowns: [
+          {
+            tool: 'Salon Iris v13',
+            whyHard: 'Legacy desktop DB with no public REST API',
+            prepHours: '12+ hrs',
+          },
+        ],
+      },
+      plainEnglishGuide: {
+        whatClientActuallyWants:
+          'Gusto ng client na mag-sync ng bookings sa HubSpot at Salon Iris gamit ang n8n.',
+        unfamiliarToolGlossary: [
+          { term: 'HubSpot Deal Stage', simpleMeaning: 'Pipeline column for tracking lead status.' },
+        ],
+        preInterviewPrepChecklist: [
+          'Sign up for free HubSpot Developer Sandbox',
+          'Create a Private App Token and test the n8n HubSpot node',
+        ],
+      },
+      executiveSummary: 'Penalized due to Salon Iris desktop dependency.',
+      matchedProof: ['GlennBot n8n webhooks'],
+      gapsAndTraps: ['Salon Iris desktop connector'],
+      redFlags: ['Tight 5-day deadline'],
+      implementationBlueprint: ['Connect n8n to HubSpot first'],
+      bidStrategy: {
+        suggestedRateOrPrice: '$22/hr',
+        connectsRecommendation: 'Apply Standard (no boost)',
+        clarifyingQuestions: ['Does Salon Iris have CSV export or SQL access?'],
+      },
+      tailoredProposal: 'Hi — I build production FastAPI + n8n automation pipelines.',
+    },
+    'gemini-2.5-pro'
+  );
+
+  assert.equal(full.familiarityScore, 100);
+  assert.deepEqual(full.toolFamiliarity?.knownTools, ['n8n', 'Python FastAPI']);
+  assert.equal(full.toolFamiliarity?.easyToLearnTools.length, 1);
+  assert.equal(full.toolFamiliarity?.easyToLearnTools[0].tool, 'HubSpot');
+  assert.equal(full.toolFamiliarity?.steepOrRiskyUnknowns[0].tool, 'Salon Iris v13');
+  assert.equal(full.plainEnglishGuide?.unfamiliarToolGlossary.length, 1);
+  assert.equal(full.plainEnglishGuide?.preInterviewPrepChecklist.length, 2);
+
+  // Verify Excel export includes Familiarity Score and Unfamiliar Tools cleanly
+  const wb = buildJobsWorkbook(
+    [
+      {
+        id: 'job-fam-1',
+        title: 'HubSpot + Salon Iris n8n Sync',
+        description: 'Sync bookings.',
+        url: 'https://www.upwork.com/jobs/~fam1',
+        budget: '$600 Fixed',
+        clientNotes: 'Payment Verified',
+        status: 'Analyzed',
+        createdAt: '2026-12-10T02:00:00.000Z',
+        analysis: full,
+      },
+    ],
+    null
+  );
+  const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(wb.Sheets['Job Analyses']);
+  assert.equal(rows[0]['Familiarity Score'], 100);
+  assert.equal(rows[0]['Unfamiliar Tools'], 'Risky: Salon Iris v13 | Easy: HubSpot');
+
+  // Legacy payload without new optional fields must remain undefined without crashing
+  const legacy = normalizeJobAnalysis(
+    {
+      verdict: 'STRONG FIT — APPLY',
+      overallScore: 90,
+      subScores: { technicalFit: 92, winProbability: 88, connectsROI: 90, scopeClarity: 90 },
+      executiveSummary: 'Legacy audit.',
+      matchedProof: ['SYS-01'],
+      gapsAndTraps: [],
+      redFlags: [],
+      implementationBlueprint: ['Deploy'],
+      bidStrategy: {
+        suggestedRateOrPrice: '$20/hr',
+        connectsRecommendation: 'Apply Standard',
+        clarifyingQuestions: [],
+      },
+      tailoredProposal: 'Hi.',
+    },
+    'gemini-2.5-pro'
+  );
+  assert.equal(legacy.familiarityScore, undefined);
+  assert.equal(legacy.toolFamiliarity, undefined);
+  assert.equal(legacy.plainEnglishGuide, undefined);
+});
+
+
 
 

@@ -18,7 +18,7 @@ import type {
   PriorityTier,
   ServerModelConfig,
 } from '../types/jobs';
-import { sanitizeExternalUrl } from '../utils/jobLogic';
+import { getUnfamiliarToolsList, sanitizeExternalUrl } from '../utils/jobLogic';
 
 interface PriorityLeaderboardViewProps {
   jobs: JobRow[];
@@ -253,6 +253,7 @@ export function PriorityLeaderboardView({
               const safeUrl = sanitizeExternalUrl(job.url);
               const isApplied = job.status === 'Applied';
               const isSkipped = job.status === 'Skipped';
+              const unfamiliarTools = getUnfamiliarToolsList(analysis);
 
               return (
                 <article
@@ -302,6 +303,20 @@ export function PriorityLeaderboardView({
                             {job.budget && job.clientNotes && <span aria-hidden="true">·</span>}
                             {job.clientNotes && <span>{job.clientNotes}</span>}
                           </div>
+
+                          {unfamiliarTools.allNewTools.length > 0 && (
+                            <div className="pt-0.5">
+                              <span
+                                className={`inline-flex items-center px-2 py-0.5 text-[10px] font-mono border rounded ${
+                                  unfamiliarTools.steepTools.length > 0
+                                    ? 'text-rose-200 bg-rose-950/55 border-rose-800/70'
+                                    : 'text-amber-200 bg-amber-950/55 border-amber-800/70'
+                                }`}
+                              >
+                                New Tools: {unfamiliarTools.allNewTools.join(', ')}
+                              </span>
+                            </div>
+                          )}
                         </div>
                       </div>
 
@@ -326,6 +341,22 @@ export function PriorityLeaderboardView({
                             Tech {analysis.subScores.technicalFit} · Win{' '}
                             {analysis.subScores.winProbability} · ROI{' '}
                             {analysis.subScores.connectsROI}
+                            {typeof analysis.familiarityScore === 'number' && (
+                              <>
+                                {' · '}
+                                <span
+                                  className={
+                                    analysis.familiarityScore >= 75
+                                      ? 'text-emerald-400'
+                                      : analysis.familiarityScore >= 50
+                                        ? 'text-amber-300'
+                                        : 'text-rose-400'
+                                  }
+                                >
+                                  Fam {analysis.familiarityScore}%
+                                </span>
+                              </>
+                            )}
                           </div>
                         </div>
                       )}

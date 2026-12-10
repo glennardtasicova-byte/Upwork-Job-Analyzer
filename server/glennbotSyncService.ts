@@ -9,6 +9,7 @@ import type {
 } from '../src/types/jobs.ts';
 import {
   clampScore,
+  formatUnfamiliarToolsCell,
   normalizeJobIdentity,
   normalizePriorityTier,
   normalizeVerdict,
@@ -45,6 +46,8 @@ export const SHEET1_HEADERS = [
   'Executive Summary',
   'Tailored Proposal',
   'Row ID',
+  'Familiarity Score',
+  'Unfamiliar Tools',
 ] as const;
 
 export const RANKING_HEADERS = [
@@ -371,6 +374,7 @@ interface ColumnMap {
   executiveSummary: number;
   tailoredProposal: number;
   rowId: number;
+  familiarityScore: number;
 }
 
 function detectHeaderColumnMap(headerRow: string[]): ColumnMap | null {
@@ -407,6 +411,7 @@ function detectHeaderColumnMap(headerRow: string[]): ColumnMap | null {
     executiveSummary: findCol([/^executive\s*summary$/, /^summary$/]),
     tailoredProposal: findCol([/^tailored\s*proposal$/, /^proposal$/]),
     rowId: findCol([/^row\s*id$/, /^job\s*id$/, /^id$/]),
+    familiarityScore: findCol([/^familiarity(?:\s*score)?$/, /^stack\s*familiarity$/]),
   };
 
   const matchedHeaderCount = Object.values(map).filter((v) => v !== -1).length;
@@ -438,6 +443,7 @@ export function parsePlainJobsSheet(sheet: GlennBotSheetSummary): JobRow[] {
     executiveSummary: -1,
     tailoredProposal: -1,
     rowId: -1,
+    familiarityScore: -1,
   };
 
   const jobs: JobRow[] = [];
@@ -461,12 +467,14 @@ export function parsePlainJobsSheet(sheet: GlennBotSheetSummary): JobRow[] {
 
     const verdictStr = read(cols.verdict);
     const scoreStr = read(cols.overallScore);
+    const famStr = read(cols.familiarityScore);
     const execSummary = read(cols.executiveSummary);
     const proposal = read(cols.tailoredProposal);
 
     let analysis: JobAnalysis | undefined;
     if (verdictStr || scoreStr) {
       const score = clampScore(scoreStr);
+      const parsedFam = famStr ? clampScore(famStr.replace(/%$/, '')) : undefined;
       analysis = {
         verdict: normalizeVerdict(verdictStr),
         overallScore: score,
@@ -476,6 +484,7 @@ export function parsePlainJobsSheet(sheet: GlennBotSheetSummary): JobRow[] {
           connectsROI: clampScore(read(cols.connectsROI) || score),
           scopeClarity: clampScore(read(cols.scopeClarity) || score),
         },
+        ...(parsedFam !== undefined ? { familiarityScore: parsedFam } : {}),
         executiveSummary: execSummary || 'Loaded from GlennBot Jobs.xlsx.',
         matchedProof: [],
         gapsAndTraps: [],
@@ -818,6 +827,8 @@ export function buildSyncSheetPayloads(params: {
         a?.executiveSummary ?? '',
         a?.tailoredProposal ?? '',
         job.id,
+        typeof a?.familiarityScore === 'number' ? String(a.familiarityScore) : '',
+        formatUnfamiliarToolsCell(a),
       ];
     }),
   ];

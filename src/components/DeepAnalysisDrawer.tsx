@@ -14,8 +14,10 @@ import type { GeminiModelId, JobRow, JobStatus, JobVerdict } from '../types/jobs
 import {
   checkUpworkCompliance,
   countWords,
+  getUnfamiliarToolsList,
   sanitizeExternalUrl,
 } from '../utils/jobLogic';
+import { ToolFamiliaritySection } from './ToolFamiliaritySection';
 
 interface DeepAnalysisDrawerProps {
   job: JobRow | null;
@@ -82,6 +84,8 @@ export function DeepAnalysisDrawer({
   const safeHref = sanitizeExternalUrl(job.url);
   const compliance = analysis ? checkUpworkCompliance(analysis.tailoredProposal) : null;
   const proposalWords = analysis ? countWords(analysis.tailoredProposal) : 0;
+  const unfamiliarTools = getUnfamiliarToolsList(analysis);
+  const hasFamiliarityScore = typeof analysis?.familiarityScore === 'number';
 
   async function handleCopyProposal() {
     if (!analysis?.tailoredProposal) return;
@@ -153,6 +157,21 @@ export function DeepAnalysisDrawer({
                   </>
                 )}
               </div>
+              {unfamiliarTools.allNewTools.length > 0 && (
+                <div className="mt-2">
+                  <span
+                    data-testid="drawer-new-tools-badge"
+                    className={`inline-flex items-center gap-1.5 px-2 py-0.5 text-[11px] font-mono border rounded ${
+                      unfamiliarTools.steepTools.length > 0
+                        ? 'text-rose-200 bg-rose-950/60 border-rose-800/70'
+                        : 'text-amber-200 bg-amber-950/60 border-amber-800/70'
+                    }`}
+                  >
+                    <AlertTriangle className="w-3 h-3 shrink-0" aria-hidden="true" />
+                    <span>New Tools: {unfamiliarTools.allNewTools.join(', ')}</span>
+                  </span>
+                </div>
+              )}
             </div>
 
             <button
@@ -375,19 +394,49 @@ export function DeepAnalysisDrawer({
                   </div>
                 </div>
 
-                {/* 4 Sub-Scores */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-4 border-t border-slate-800/80">
+                {/* 4 Sub-Scores + Familiarity Score */}
+                <div
+                  className={`grid grid-cols-2 ${
+                    hasFamiliarityScore ? 'sm:grid-cols-5' : 'sm:grid-cols-4'
+                  } gap-4 pt-4 border-t border-slate-800/80`}
+                >
                   {[
-                    { label: 'Technical Fit', score: analysis.subScores.technicalFit },
-                    { label: 'Win Probability', score: analysis.subScores.winProbability },
-                    { label: 'Connects ROI', score: analysis.subScores.connectsROI },
-                    { label: 'Scope Clarity', score: analysis.subScores.scopeClarity },
+                    { label: 'Technical Fit', score: analysis.subScores.technicalFit, suffix: '' },
+                    {
+                      label: 'Win Probability',
+                      score: analysis.subScores.winProbability,
+                      suffix: '',
+                    },
+                    { label: 'Connects ROI', score: analysis.subScores.connectsROI, suffix: '' },
+                    { label: 'Scope Clarity', score: analysis.subScores.scopeClarity, suffix: '' },
+                    ...(hasFamiliarityScore
+                      ? [
+                          {
+                            label: 'Familiarity',
+                            score: analysis.familiarityScore!,
+                            suffix: '%',
+                          },
+                        ]
+                      : []),
                   ].map((item) => (
-                    <div key={item.label} className="space-y-1.5">
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="text-slate-400">{item.label}</span>
-                        <span className="font-mono font-semibold tabular-nums text-slate-100">
+                    <div
+                      key={item.label}
+                      data-testid={
+                        item.label === 'Familiarity' ? 'drawer-familiarity-metric' : undefined
+                      }
+                      className="space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-1 text-xs">
+                        <span className="text-slate-400 truncate">{item.label}</span>
+                        <span
+                          className={`font-mono font-semibold tabular-nums ${
+                            item.label === 'Familiarity'
+                              ? getScoreColor(item.score)
+                              : 'text-slate-100'
+                          }`}
+                        >
                           {item.score}
+                          {item.suffix}
                         </span>
                       </div>
                       <div className="h-1.5 w-full bg-slate-800 rounded-full overflow-hidden">
@@ -408,6 +457,9 @@ export function DeepAnalysisDrawer({
                   {analysis.executiveSummary}
                 </p>
               </section>
+
+              {/* 2b. Tool Familiarity & Plain-English / Taglish 30-Min Crash Course */}
+              <ToolFamiliaritySection jobId={job.id} analysis={analysis} />
 
               {/* 3. Matched Proof */}
               <section className="space-y-2">
