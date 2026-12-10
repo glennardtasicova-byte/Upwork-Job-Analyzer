@@ -1,4 +1,24 @@
-import type { BackupApiKeyItem, BackupApiKeyPayload } from '../types/jobs';
+import type {
+  BackupApiKeyItem,
+  BackupApiKeyPayload,
+  KeyFailureCode,
+  KeySessionStatus,
+} from '../types/jobs';
+
+export function mapFailureCodeToSessionStatus(code: KeyFailureCode | undefined): KeySessionStatus {
+  switch (code) {
+    case 'quota':
+      return 'Quota Hit';
+    case 'auth':
+      return 'Invalid Key';
+    case 'not_found':
+      return 'Model 404';
+    case 'transient':
+    case 'unknown':
+    default:
+      return 'Error';
+  }
+}
 
 export const BACKUP_KEYS_STORAGE_KEY = 'upwork_analyzer_backup_gemini_keys_v1';
 

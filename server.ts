@@ -9,6 +9,7 @@ import {
   getActiveModelConfig,
   getEnvKeyMasked,
   rankAnalyzedJobs,
+  testSingleGeminiKey,
 } from './server/geminiService.ts';
 import {
   loadJobsFromGlennBot,
@@ -39,6 +40,32 @@ async function startServer() {
       envKeyMasked,
       modelConfig: getActiveModelConfig(),
     });
+  });
+
+  // Lightweight single-key diagnostic ping against active GEMINI_MODEL from .env (never logs keys)
+  app.post('/api/test-backup-key', async (req, res) => {
+    try {
+      const { apiKey, useEnvPrimary } = (req.body ?? {}) as {
+        apiKey?: unknown;
+        useEnvPrimary?: unknown;
+      };
+
+      const result = await testSingleGeminiKey({
+        apiKey: typeof apiKey === 'string' ? apiKey.slice(0, 256) : undefined,
+        useEnvPrimary: Boolean(useEnvPrimary),
+      });
+
+      res.status(result.ok ? 200 : result.status ?? 500).json(result);
+    } catch (err: unknown) {
+      const formatted = formatGeminiError(err);
+      res.status(formatted.status).json({
+        ok: false,
+        status: formatted.status,
+        code: 'unknown',
+        reason: formatted.message,
+        model: getActiveModelConfig().analysisModel,
+      });
+    }
   });
 
   // Per-Job Deep Analysis (strictly uses GEMINI_MODEL from .env + automatic multi-key failover)

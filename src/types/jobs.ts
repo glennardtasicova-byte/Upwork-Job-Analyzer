@@ -176,7 +176,22 @@ export interface KeyFailureSummary {
   code: KeyFailureCode;
 }
 
-export type KeySessionStatus = 'Ready' | 'Last Used' | 'Quota Hit' | 'Invalid Key';
+export type KeySessionStatus =
+  | 'Ready'
+  | 'Last Used'
+  | 'Quota Hit'
+  | 'Invalid Key'
+  | 'Model 404'
+  | 'Error';
+
+export interface TestBackupKeyResult {
+  ok: boolean;
+  latencyMs?: number;
+  model?: string;
+  status?: number;
+  code?: KeyFailureCode;
+  reason?: string;
+}
 
 export interface ServerHealthResponse {
   ok: boolean;

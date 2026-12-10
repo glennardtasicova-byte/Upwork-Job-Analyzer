@@ -7,6 +7,7 @@ import type {
   KeyUsedMeta,
   PriorityRankingResult,
   ServerModelConfig,
+  TestBackupKeyResult,
 } from '../src/types/jobs.ts';
 import {
   normalizeJobAnalysis,
@@ -19,6 +20,7 @@ import {
 import {
   AllKeysExhaustedError,
   KeyCooldownStore,
+  classifyGeminiKeyError,
   executeWithKeyFailover,
   maskApiKeySuffix,
   sanitizeSecretFromText,
@@ -661,4 +663,55 @@ ${jobDigest}`;
     keyUsed,
     keyFailures: failures,
   };
+}
+
+/**
+ * Lightweight single-key diagnostic ping against the active GEMINI_MODEL from .env.
+ * Never logs raw keys and never alters normal analysis/ranking thinking configs.
+ */
+export async function testSingleGeminiKey(params: {
+  apiKey?: string;
+  useEnvPrimary?: boolean;
+}): Promise<TestBackupKeyResult> {
+  const model = getActiveModelConfig().analysisModel;
+  const resolvedKey = params.useEnvPrimary
+    ? process.env.GEMINI_API_KEY?.trim()
+    : typeof params.apiKey === 'string'
+      ? params.apiKey.trim()
+      : '';
+
+  if (!resolvedKey || resolvedKey === 'MY_GEMINI_API_KEY') {
+    return {
+      ok: false,
+      status: 400,
+      code: 'auth',
+      model,
+      reason: params.useEnvPrimary
+        ? 'GEMINI_API_KEY is not configured in server .env.'
+        : 'API key is required to test.',
+    };
+  }
+
+  const startedAt = Date.now();
+  try {
+    const ai = createAiClientForKey(resolvedKey);
+    await ai.models.generateContent({
+      model,
+      contents: 'Reply with OK',
+    });
+    return {
+      ok: true,
+      latencyMs: Math.max(1, Date.now() - startedAt),
+      model,
+    };
+  } catch (err: unknown) {
+    const classified = classifyGeminiKeyError(err);
+    return {
+      ok: false,
+      status: classified.httpStatus,
+      code: classified.code,
+      reason: classified.reason,
+      model,
+    };
+  }
 }

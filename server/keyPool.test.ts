@@ -3,13 +3,16 @@ import assert from 'node:assert/strict';
 import {
   AllKeysExhaustedError,
   KeyCooldownStore,
+  buildAllKeysFailureSummary,
   buildKeyPool,
   classifyGeminiKeyError,
   executeWithKeyFailover,
+  extractReadableGoogleErrorDetail,
   hashApiKey,
   maskApiKeySuffix,
 } from './keyPool.ts';
 import {
+  mapFailureCodeToSessionStatus,
   maskBackupKeyForDisplay,
   parseMultiLineBackupKeys,
   reorderBackupApiKeys,
@@ -162,8 +165,8 @@ test('executeWithKeyFailover throws AllKeysExhaustedError only when every key fa
       assert.ok(err instanceof AllKeysExhaustedError);
       assert.equal(err.statusCode, 429);
       assert.equal(err.failures.length, 3);
-      assert.match(err.message, /All 3 Gemini API keys exceeded quota or failed/);
-      assert.match(err.message, /Server \.env Key, Backup Key #1, Backup Key #2/);
+      assert.match(err.message, /All 3 Gemini API keys failed/);
+      assert.match(err.message, /Quota \(429\): Server \.env Key, Backup Key #1, Backup Key #2/);
       // Must NEVER leak raw secrets
       assert.equal(err.message.includes('AIzaSySecretPrimary1234'), false);
       assert.equal(err.message.includes('AIzaSySecretBackup5678'), false);
@@ -225,4 +228,54 @@ test('frontend backup key helpers mask keys, parse multi-line paste, filter enab
   const quotaClass = classifyGeminiKeyError({ status: 429, message: 'RESOURCE_EXHAUSTED' });
   assert.equal(quotaClass.triggerCooldown, true);
   assert.equal(quotaClass.shouldFailover, true);
+});
+
+test('classifyGeminiKeyError preserves sanitized Google error details, redacts secrets, and groups failure breakdown', () => {
+  const sdk404 = classifyGeminiKeyError({
+    status: 404,
+    message:
+      '{"error":{"code":404,"message":"models/gemini-3.5-flash is not found for API version v1beta using key=AIzaSyLeakyKey9999999999","status":"NOT_FOUND"}}',
+  });
+  assert.equal(sdk404.code, 'not_found');
+  assert.match(sdk404.reason, /^Model Not Found \(404\): models\/gemini-3\.5-flash is not found/);
+  assert.equal(sdk404.reason.includes('AIzaSyLeakyKey9999999999'), false);
+
+  const auth403 = classifyGeminiKeyError({
+    status: 403,
+    message: 'API_KEY_INVALID: API key AIzaSySecret1234567890 is not valid.',
+  });
+  assert.equal(auth403.code, 'auth');
+  assert.match(auth403.reason, /^Invalid\/Unauthorized \(403\):/);
+  assert.equal(auth403.reason.includes('AIzaSySecret1234567890'), false);
+
+  const transient503 = classifyGeminiKeyError({
+    status: 503,
+    message: 'The model is currently overloaded. Please try again later.',
+  });
+  assert.equal(transient503.code, 'transient');
+  assert.match(transient503.reason, /^Upstream Error \(503\): The model is currently overloaded/);
+
+  // Long detail truncated cleanly
+  const longDetail = extractReadableGoogleErrorDetail('x'.repeat(240), 160);
+  assert.equal(longDetail.length, 160);
+  assert.ok(longDetail.endsWith('…'));
+
+  // Grouped breakdown clearly distinguishes quota vs 404 vs auth vs transient
+  const summary = buildAllKeysFailureSummary([
+    { id: 'env-primary', label: 'Server .env Key', masked: '•••0001', code: 'quota', reason: 'Quota / Rate Limit (429)' },
+    { id: 'b1', label: 'Backup 1', masked: '•••0002', code: 'not_found', reason: 'Model Not Found (404): models/gemini-3.5-flash is not found' },
+    { id: 'b2', label: 'Backup 2', masked: '•••0003', code: 'not_found', reason: 'Model Not Found (404): models/gemini-3.5-flash is not found' },
+    { id: 'b3', label: 'Backup 3', masked: '•••0004', code: 'transient', reason: 'Upstream Error (503): overloaded' },
+  ]);
+  assert.match(
+    summary,
+    /All 4 Gemini API keys failed — Quota \(429\): Server \.env Key \| Model Not Found \(404\): Backup 1, Backup 2 \| Upstream Error \(5xx\): Backup 3/
+  );
+
+  // Status badge mapping covers every failure code (no more stuck on "Ready")
+  assert.equal(mapFailureCodeToSessionStatus('quota'), 'Quota Hit');
+  assert.equal(mapFailureCodeToSessionStatus('auth'), 'Invalid Key');
+  assert.equal(mapFailureCodeToSessionStatus('not_found'), 'Model 404');
+  assert.equal(mapFailureCodeToSessionStatus('transient'), 'Error');
+  assert.equal(mapFailureCodeToSessionStatus('unknown'), 'Error');
 });

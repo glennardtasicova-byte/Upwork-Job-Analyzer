@@ -55,7 +55,55 @@ export function maskApiKeySuffix(rawKey: string): string {
 export function sanitizeSecretFromText(text: string): string {
   return text
     .replace(/AIza[0-9A-Za-z_-]{10,}/g, 'AIza••••[redacted]')
-    .replace(/AQ\.[0-9A-Za-z._-]{10,}/g, 'AQ.••••[redacted]');
+    .replace(/AQ\.[0-9A-Za-z._-]{10,}/g, 'AQ.••••[redacted]')
+    .replace(/([?&]key=)[^&\s"']+/gi, '$1[redacted]');
+}
+
+const MAX_ERROR_DETAIL_LENGTH = 160;
+
+/**
+ * Extracts a concise, human-readable Google API error detail (stripping API keys and
+ * unwrapping JSON-encoded SDK error envelopes when present).
+ */
+export function extractReadableGoogleErrorDetail(
+  rawMessage: string,
+  maxLength = MAX_ERROR_DETAIL_LENGTH
+): string {
+  const sanitized = sanitizeSecretFromText(rawMessage || '').trim();
+  if (!sanitized) return '';
+
+  let extracted = sanitized;
+
+  // @google/genai ApiError often embeds JSON like `{"error":{"code":404,"message":"models/... is not found..."}}`
+  const jsonStart = sanitized.indexOf('{');
+  if (jsonStart >= 0) {
+    const candidateJson = sanitized.slice(jsonStart);
+    try {
+      const parsed = JSON.parse(candidateJson) as {
+        error?: { message?: unknown };
+        message?: unknown;
+      };
+      const innerMsg =
+        typeof parsed?.error?.message === 'string'
+          ? parsed.error.message
+          : typeof parsed?.message === 'string'
+            ? parsed.message
+            : '';
+      if (innerMsg.trim()) {
+        extracted = sanitizeSecretFromText(innerMsg.trim());
+      }
+    } catch {
+      // Fall back to regex extraction for truncated JSON payloads
+      const msgMatch = candidateJson.match(/"message"\s*:\s*"([^"]+)"/);
+      if (msgMatch?.[1]) {
+        extracted = sanitizeSecretFromText(msgMatch[1].replace(/\\n/g, ' ').replace(/\\"/g, '"'));
+      }
+    }
+  }
+
+  const collapsed = extracted.replace(/\s+/g, ' ').trim();
+  if (collapsed.length <= maxLength) return collapsed;
+  return `${collapsed.slice(0, maxLength - 1).trimEnd()}…`;
 }
 
 export function normalizeBackupKeyInputs(
@@ -198,6 +246,7 @@ export function classifyGeminiKeyError(err: unknown): ClassifiedKeyError {
   const status = e?.statusCode ?? e?.status ?? 0;
   const rawMessage = typeof e?.message === 'string' ? e.message : '';
   const lower = rawMessage.toLowerCase();
+  const detail = extractReadableGoogleErrorDetail(rawMessage, MAX_ERROR_DETAIL_LENGTH);
 
   if (
     status === 429 ||
@@ -208,7 +257,7 @@ export function classifyGeminiKeyError(err: unknown): ClassifiedKeyError {
   ) {
     return {
       code: 'quota',
-      reason: 'Quota / Rate Limit (429)',
+      reason: detail ? `Quota / Rate Limit (429): ${detail}` : 'Quota / Rate Limit (429)',
       shouldFailover: true,
       triggerCooldown: true,
       httpStatus: 429,
@@ -225,19 +274,22 @@ export function classifyGeminiKeyError(err: unknown): ClassifiedKeyError {
     lower.includes('unauthenticated') ||
     lower.includes('unauthorized')
   ) {
+    const authStatus = status === 401 ? 401 : 403;
     return {
       code: 'auth',
-      reason: 'Invalid or Unauthorized Key',
+      reason: detail
+        ? `Invalid/Unauthorized (${authStatus}): ${detail}`
+        : `Invalid/Unauthorized (${authStatus})`,
       shouldFailover: true,
       triggerCooldown: false,
-      httpStatus: status === 401 ? 401 : 403,
+      httpStatus: authStatus,
     };
   }
 
   if (status === 404 || lower.includes('not_found')) {
     return {
       code: 'not_found',
-      reason: 'Model Not Found / Unavailable (404)',
+      reason: detail ? `Model Not Found (404): ${detail}` : 'Model Not Found (404)',
       shouldFailover: true,
       triggerCooldown: false,
       httpStatus: 404,
@@ -253,12 +305,15 @@ export function classifyGeminiKeyError(err: unknown): ClassifiedKeyError {
     lower.includes('etimedout') ||
     lower.includes('econnreset')
   ) {
+    const upstreamStatus = typeof status === 'number' && status >= 500 ? status : 503;
     return {
       code: 'transient',
-      reason: 'Transient Upstream Error',
+      reason: detail
+        ? `Upstream Error (${upstreamStatus}): ${detail}`
+        : `Transient Upstream Error (${upstreamStatus})`,
       shouldFailover: true,
       triggerCooldown: false,
-      httpStatus: status >= 500 ? status : 503,
+      httpStatus: upstreamStatus,
     };
   }
 
@@ -266,20 +321,64 @@ export function classifyGeminiKeyError(err: unknown): ClassifiedKeyError {
   if (status === 400) {
     return {
       code: 'unknown',
-      reason: sanitizeSecretFromText(rawMessage || 'Bad request (400)'),
+      reason: detail ? `Bad Request (400): ${detail}` : 'Bad Request (400)',
       shouldFailover: false,
       triggerCooldown: false,
       httpStatus: 400,
     };
   }
 
+  const fallbackStatus = status >= 400 && status < 600 ? status : 500;
   return {
     code: 'unknown',
-    reason: sanitizeSecretFromText(rawMessage || 'Unexpected API error').slice(0, 140),
+    reason: detail ? `API Error (${fallbackStatus}): ${detail}` : `Unexpected API Error (${fallbackStatus})`,
     shouldFailover: true,
     triggerCooldown: false,
-    httpStatus: status >= 400 && status < 600 ? status : 500,
+    httpStatus: fallbackStatus,
   };
+}
+
+function failureCategoryLabel(code: KeyFailureCode): string {
+  switch (code) {
+    case 'quota':
+      return 'Quota (429)';
+    case 'not_found':
+      return 'Model Not Found (404)';
+    case 'auth':
+      return 'Invalid/Auth (401/403)';
+    case 'transient':
+      return 'Upstream Error (5xx)';
+    default:
+      return 'Error';
+  }
+}
+
+export function buildAllKeysFailureSummary(failures: KeyFailureSummary[]): string {
+  if (failures.length === 0) {
+    return 'All configured Gemini API keys failed.';
+  }
+
+  if (failures.length === 1) {
+    const only = failures[0];
+    return `Gemini API key (${only.label}) failed — ${only.reason}.`;
+  }
+
+  const grouped = new Map<KeyFailureCode, string[]>();
+  for (const failure of failures) {
+    const existing = grouped.get(failure.code);
+    if (existing) existing.push(failure.label);
+    else grouped.set(failure.code, [failure.label]);
+  }
+
+  const orderedCodes: KeyFailureCode[] = ['quota', 'not_found', 'auth', 'transient', 'unknown'];
+  const segments: string[] = [];
+  for (const code of orderedCodes) {
+    const labels = grouped.get(code);
+    if (!labels || labels.length === 0) continue;
+    segments.push(`${failureCategoryLabel(code)}: ${labels.join(', ')}`);
+  }
+
+  return `All ${failures.length} Gemini API keys failed — ${segments.join(' | ')}. Open Backup API Keys to inspect per-key errors or test individual keys.`;
 }
 
 export async function executeWithKeyFailover<T>(params: {
@@ -345,15 +444,20 @@ export async function executeWithKeyFailover<T>(params: {
     }
   }
 
-  const keyLabels = ordered.map((k) => k.label).join(', ');
-  const anyQuota = failures.some((f) => f.code === 'quota');
+  const allNotFound = failures.length > 0 && failures.every((f) => f.code === 'not_found');
   const allAuth = failures.length > 0 && failures.every((f) => f.code === 'auth');
-  const statusCode = anyQuota ? 429 : allAuth ? 401 : failures[failures.length - 1]?.code === 'not_found' ? 404 : 503;
+  const anyQuota = failures.some((f) => f.code === 'quota');
+  const statusCode = allNotFound
+    ? 404
+    : allAuth
+      ? 401
+      : anyQuota
+        ? 429
+        : failures[failures.length - 1]?.code === 'not_found'
+          ? 404
+          : 503;
 
-  const summaryMessage =
-    ordered.length === 1
-      ? `Gemini API key (${keyLabels}) exceeded quota or failed (${failures[0]?.reason ?? 'Error'}). Add a Backup API Key or wait a moment.`
-      : `All ${ordered.length} Gemini API keys exceeded quota or failed (${keyLabels}). Add another backup key or wait a moment.`;
+  const summaryMessage = buildAllKeysFailureSummary(failures);
 
   throw new AllKeysExhaustedError(summaryMessage, statusCode, failures);
 }

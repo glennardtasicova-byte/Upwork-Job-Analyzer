@@ -10,6 +10,7 @@ import type {
   PriorityRankingResult,
   ServerHealthResponse,
   ServerModelConfig,
+  TestBackupKeyResult,
 } from '../types/jobs';
 
 export class ApiRequestError extends Error {
@@ -44,6 +45,34 @@ export async function fetchServerHealth(): Promise<ServerHealthResponse> {
     throw new Error(`Failed to fetch server health (${response.status})`);
   }
   return (await response.json()) as ServerHealthResponse;
+}
+
+export async function testBackupApiKey(params: {
+  apiKey?: string;
+  useEnvPrimary?: boolean;
+}): Promise<TestBackupKeyResult> {
+  const response = await fetch('/api/test-backup-key', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+
+  const data = (await response.json().catch(() => ({}))) as Partial<TestBackupKeyResult>;
+  if (response.ok && data.ok) {
+    return {
+      ok: true,
+      latencyMs: typeof data.latencyMs === 'number' ? data.latencyMs : undefined,
+      model: typeof data.model === 'string' ? data.model : undefined,
+    };
+  }
+
+  return {
+    ok: false,
+    status: typeof data.status === 'number' ? data.status : response.status,
+    code: data.code ?? 'unknown',
+    reason: data.reason || `Key test failed (HTTP ${response.status})`,
+    model: typeof data.model === 'string' ? data.model : undefined,
+  };
 }
 
 export async function fetchGlennBotJobs(syncGdrive = true): Promise<GlennBotJobsLoadResponse> {

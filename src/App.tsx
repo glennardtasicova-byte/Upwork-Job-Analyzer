@@ -20,6 +20,7 @@ import type {
   KeyUsedMeta,
   PriorityRankingResult,
   ServerModelConfig,
+  TestBackupKeyResult,
 } from './types/jobs';
 import {
   computeKpiStats,
@@ -43,6 +44,7 @@ import {
 } from './services/api';
 import {
   loadBackupApiKeys,
+  mapFailureCodeToSessionStatus,
   saveBackupApiKeys,
   toEnabledBackupPayloads,
 } from './services/backupKeysStorage';
@@ -103,6 +105,7 @@ export default function App() {
   const [backupKeys, setBackupKeys] = useState<BackupApiKeyItem[]>(() => loadBackupApiKeys());
   const [isBackupKeysOpen, setIsBackupKeysOpen] = useState(false);
   const [keyStatuses, setKeyStatuses] = useState<Record<string, KeySessionStatus>>({});
+  const [keyFailureReasons, setKeyFailureReasons] = useState<Record<string, string>>({});
 
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [inspectedJobId, setInspectedJobId] = useState<string | null>(null);
@@ -159,11 +162,7 @@ export default function App() {
         }
       }
       for (const failure of keyFailures) {
-        if (failure.code === 'quota') {
-          next[failure.id] = 'Quota Hit';
-        } else if (failure.code === 'auth') {
-          next[failure.id] = 'Invalid Key';
-        }
+        next[failure.id] = mapFailureCodeToSessionStatus(failure.code);
       }
       if (keyUsed) {
         next[keyUsed.id] = 'Last Used';
@@ -171,8 +170,43 @@ export default function App() {
       return next;
     });
 
+    setKeyFailureReasons((prev) => {
+      const next: Record<string, string> = { ...prev };
+      for (const failure of keyFailures) {
+        next[failure.id] = failure.reason;
+      }
+      if (keyUsed) {
+        delete next[keyUsed.id];
+      }
+      return next;
+    });
+
     if (keyUsed?.failedOver) {
       showFailoverNotice(`Switched automatically to ${keyUsed.label} (${keyUsed.masked})`);
+    }
+  }
+
+  function handleKeyTestResult(keyId: string, result: TestBackupKeyResult) {
+    if (result.ok) {
+      setKeyStatuses((prev) => ({
+        ...prev,
+        [keyId]: prev[keyId] === 'Last Used' ? 'Last Used' : 'Ready',
+      }));
+      setKeyFailureReasons((prev) => {
+        if (!(keyId in prev)) return prev;
+        const next = { ...prev };
+        delete next[keyId];
+        return next;
+      });
+    } else {
+      setKeyStatuses((prev) => ({
+        ...prev,
+        [keyId]: mapFailureCodeToSessionStatus(result.code),
+      }));
+      setKeyFailureReasons((prev) => ({
+        ...prev,
+        [keyId]: result.reason || 'Key test failed.',
+      }));
     }
   }
 
@@ -834,6 +868,8 @@ export default function App() {
         backupKeys={backupKeys}
         onChangeBackupKeys={setBackupKeys}
         keyStatuses={keyStatuses}
+        keyFailureReasons={keyFailureReasons}
+        onKeyTestResult={handleKeyTestResult}
       />
 
       <DeepAnalysisDrawer

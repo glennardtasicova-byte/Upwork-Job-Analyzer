@@ -2,22 +2,30 @@ import { useState, type FormEvent } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  CheckCircle2,
   Eye,
   EyeOff,
+  FlaskConical,
   KeyRound,
+  Loader2,
   Plus,
   Server,
   ShieldCheck,
   Trash2,
   X,
 } from 'lucide-react';
-import type { BackupApiKeyItem, KeySessionStatus } from '../types/jobs';
+import type {
+  BackupApiKeyItem,
+  KeySessionStatus,
+  TestBackupKeyResult,
+} from '../types/jobs';
 import {
   generateBackupKeyId,
   maskBackupKeyForDisplay,
   parseMultiLineBackupKeys,
   reorderBackupApiKeys,
 } from '../services/backupKeysStorage';
+import { testBackupApiKey } from '../services/api';
 
 export const ENV_PRIMARY_STATUS_ID = 'env-primary';
 
@@ -29,6 +37,8 @@ interface BackupApiKeysModalProps {
   backupKeys: BackupApiKeyItem[];
   onChangeBackupKeys: (next: BackupApiKeyItem[]) => void;
   keyStatuses: Record<string, KeySessionStatus>;
+  keyFailureReasons: Record<string, string>;
+  onKeyTestResult: (keyId: string, result: TestBackupKeyResult) => void;
 }
 
 function statusBadgeStyle(status: KeySessionStatus): string {
@@ -37,11 +47,24 @@ function statusBadgeStyle(status: KeySessionStatus): string {
       return 'text-emerald-300 bg-emerald-950/70 border-emerald-700/80';
     case 'Quota Hit':
       return 'text-amber-300 bg-amber-950/70 border-amber-700/80';
+    case 'Model 404':
+      return 'text-orange-300 bg-orange-950/70 border-orange-700/80';
     case 'Invalid Key':
+    case 'Error':
       return 'text-rose-300 bg-rose-950/70 border-rose-700/80';
     default:
       return 'text-slate-300 bg-slate-800/80 border-slate-700';
   }
+}
+
+function failureReasonTextClass(status: KeySessionStatus): string {
+  if (status === 'Quota Hit') {
+    return 'text-amber-300/95';
+  }
+  if (status === 'Model 404') {
+    return 'text-orange-300/95';
+  }
+  return 'text-rose-300/95';
 }
 
 export function BackupApiKeysModal({
@@ -52,6 +75,8 @@ export function BackupApiKeysModal({
   backupKeys,
   onChangeBackupKeys,
   keyStatuses,
+  keyFailureReasons,
+  onKeyTestResult,
 }: BackupApiKeysModalProps) {
   const [addMode, setAddMode] = useState<'single' | 'bulk'>('single');
   const [labelInput, setLabelInput] = useState('');
@@ -59,6 +84,10 @@ export function BackupApiKeysModal({
   const [showKeyInput, setShowKeyInput] = useState(false);
   const [bulkInput, setBulkInput] = useState('');
   const [revealedIds, setRevealedIds] = useState<Set<string>>(new Set());
+  const [testingIds, setTestingIds] = useState<Set<string>>(new Set());
+  const [testSuccessById, setTestSuccessById] = useState<
+    Record<string, { latencyMs?: number; model?: string }>
+  >({});
   const [formFeedback, setFormFeedback] = useState<{
     tone: 'error' | 'success';
     text: string;
@@ -69,6 +98,59 @@ export function BackupApiKeysModal({
   const enabledCount = backupKeys.filter((k) => k.enabled).length;
   const totalActiveKeys = (hasEnvApiKey ? 1 : 0) + enabledCount;
   const envStatus: KeySessionStatus = keyStatuses[ENV_PRIMARY_STATUS_ID] ?? 'Ready';
+  const envFailureReason = keyFailureReasons[ENV_PRIMARY_STATUS_ID];
+  const envTestSuccess = testSuccessById[ENV_PRIMARY_STATUS_ID];
+  const isTestingEnv = testingIds.has(ENV_PRIMARY_STATUS_ID);
+
+  async function handleRunKeyTest(
+    keyId: string,
+    payload: { apiKey?: string; useEnvPrimary?: boolean }
+  ) {
+    if (testingIds.has(keyId)) return;
+    setTestingIds((prev) => {
+      const next = new Set(prev);
+      next.add(keyId);
+      return next;
+    });
+
+    try {
+      const result = await testBackupApiKey(payload);
+      onKeyTestResult(keyId, result);
+      if (result.ok) {
+        setTestSuccessById((prev) => ({
+          ...prev,
+          [keyId]: { latencyMs: result.latencyMs, model: result.model },
+        }));
+      } else {
+        setTestSuccessById((prev) => {
+          if (!(keyId in prev)) return prev;
+          const next = { ...prev };
+          delete next[keyId];
+          return next;
+        });
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Network error while testing key.';
+      onKeyTestResult(keyId, {
+        ok: false,
+        status: 500,
+        code: 'unknown',
+        reason: msg,
+      });
+      setTestSuccessById((prev) => {
+        if (!(keyId in prev)) return prev;
+        const next = { ...prev };
+        delete next[keyId];
+        return next;
+      });
+    } finally {
+      setTestingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(keyId);
+        return next;
+      });
+    }
+  }
 
   function toggleReveal(id: string) {
     setRevealedIds((prev) => {
@@ -212,38 +294,84 @@ export function BackupApiKeysModal({
             </div>
 
             {/* #1 Primary Server .env Key */}
-            <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-3 bg-[#090D14] border border-slate-800 rounded-lg">
-              <div className="flex items-center gap-3 min-w-0">
-                <span className="inline-flex items-center justify-center w-6 h-6 text-[11px] font-mono font-semibold text-emerald-300 bg-emerald-950/70 border border-emerald-800/70 rounded shrink-0">
-                  #1
-                </span>
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <Server className="w-3.5 h-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
-                    <span className="text-xs font-semibold text-slate-100">Server .env Key</span>
-                    <span className="text-[11px] font-mono text-slate-500">
-                      {hasEnvApiKey ? envKeyMasked || 'Configured' : 'Not configured in .env'}
-                    </span>
+            <div className="px-3.5 py-3 bg-[#090D14] border border-slate-800 rounded-lg space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0 flex-1">
+                  <span className="inline-flex items-center justify-center w-6 h-6 text-[11px] font-mono font-semibold text-emerald-300 bg-emerald-950/70 border border-emerald-800/70 rounded shrink-0">
+                    #1
+                  </span>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <Server className="w-3.5 h-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
+                      <span className="text-xs font-semibold text-slate-100">Server .env Key</span>
+                      <span className="text-[11px] font-mono text-slate-500">
+                        {hasEnvApiKey ? envKeyMasked || 'Configured' : 'Not configured in .env'}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      {hasEnvApiKey
+                        ? 'Always tried first automatically (read-only from server environment).'
+                        : 'No server key detected — enabled backup keys below will be used automatically.'}
+                    </p>
                   </div>
-                  <p className="text-[11px] text-slate-400 mt-0.5">
-                    {hasEnvApiKey
-                      ? 'Always tried first automatically (read-only from server environment).'
-                      : 'No server key detected — enabled backup keys below will be used automatically.'}
-                  </p>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <span
+                    data-testid={`key-status-${ENV_PRIMARY_STATUS_ID}`}
+                    className={`px-2 py-0.5 text-[11px] font-mono font-medium border rounded ${
+                      hasEnvApiKey
+                        ? statusBadgeStyle(envStatus)
+                        : 'text-slate-500 bg-slate-900 border-slate-800'
+                    }`}
+                  >
+                    {hasEnvApiKey ? envStatus : 'Unset'}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={!hasEnvApiKey || isTestingEnv}
+                    onClick={() =>
+                      void handleRunKeyTest(ENV_PRIMARY_STATUS_ID, { useEnvPrimary: true })
+                    }
+                    aria-label="Test Server .env Key"
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-200 bg-slate-800/80 hover:bg-slate-700 disabled:opacity-40 border border-slate-700 rounded transition-colors cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    {isTestingEnv ? (
+                      <Loader2 className="w-3 h-3 animate-spin text-cyan-400" aria-hidden="true" />
+                    ) : (
+                      <FlaskConical className="w-3 h-3 text-cyan-400" aria-hidden="true" />
+                    )}
+                    <span>{isTestingEnv ? 'Testing...' : 'Test'}</span>
+                  </button>
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 shrink-0">
-                <span
-                  className={`px-2 py-0.5 text-[11px] font-mono font-medium border rounded ${
-                    hasEnvApiKey
-                      ? statusBadgeStyle(envStatus)
-                      : 'text-slate-500 bg-slate-900 border-slate-800'
-                  }`}
+              {envFailureReason && (
+                <div
+                  data-testid={`key-failure-reason-${ENV_PRIMARY_STATUS_ID}`}
+                  className={`pl-9 text-[11px] font-mono leading-snug break-words ${failureReasonTextClass(
+                    envStatus
+                  )}`}
                 >
-                  {hasEnvApiKey ? envStatus : 'Unset'}
-                </span>
-              </div>
+                  {envFailureReason}
+                </div>
+              )}
+
+              {!envFailureReason && envTestSuccess && (
+                <div
+                  data-testid={`key-test-success-${ENV_PRIMARY_STATUS_ID}`}
+                  className="pl-9 flex items-center gap-1.5 text-[11px] font-mono text-emerald-300"
+                >
+                  <CheckCircle2 className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  <span>
+                    OK
+                    {typeof envTestSuccess.latencyMs === 'number'
+                      ? ` · ${envTestSuccess.latencyMs}ms`
+                      : ''}
+                    {envTestSuccess.model ? ` · ${envTestSuccess.model}` : ''}
+                  </span>
+                </div>
+              )}
             </div>
 
             {/* User Backup Keys */}
@@ -257,106 +385,157 @@ export function BackupApiKeysModal({
                 {backupKeys.map((item, idx) => {
                   const isRevealed = revealedIds.has(item.id);
                   const sessionStatus: KeySessionStatus = keyStatuses[item.id] ?? 'Ready';
+                  const failureReason = keyFailureReasons[item.id];
+                  const testSuccess = testSuccessById[item.id];
+                  const isTesting = testingIds.has(item.id);
 
                   return (
                     <div
                       key={item.id}
-                      className={`flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 px-3.5 py-2.5 bg-[#090D14] border rounded-lg transition-colors ${
+                      className={`px-3.5 py-2.5 bg-[#090D14] border rounded-lg transition-colors space-y-2 ${
                         item.enabled
                           ? 'border-slate-800 hover:border-slate-700'
                           : 'border-slate-800/60 opacity-60'
                       }`}
                     >
-                      <div className="flex items-center gap-3 min-w-0 flex-1">
-                        <span className="inline-flex items-center justify-center w-6 h-6 text-[11px] font-mono font-semibold text-slate-400 bg-slate-900 border border-slate-800 rounded shrink-0">
-                          #{idx + 2}
-                        </span>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className="text-xs font-medium text-slate-100 truncate">
-                              {item.label}
-                            </span>
-                            <span
-                              className={`px-1.5 py-0.5 text-[10px] font-mono border rounded ${statusBadgeStyle(
-                                sessionStatus
-                              )}`}
-                            >
-                              {sessionStatus}
-                            </span>
+                      <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0 flex-1">
+                          <span className="inline-flex items-center justify-center w-6 h-6 text-[11px] font-mono font-semibold text-slate-400 bg-slate-900 border border-slate-800 rounded shrink-0">
+                            #{idx + 2}
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="text-xs font-medium text-slate-100 truncate">
+                                {item.label}
+                              </span>
+                              <span
+                                data-testid={`key-status-${item.id}`}
+                                className={`px-1.5 py-0.5 text-[10px] font-mono border rounded ${statusBadgeStyle(
+                                  sessionStatus
+                                )}`}
+                              >
+                                {sessionStatus}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1.5 mt-0.5">
+                              <code className="text-[11px] font-mono text-slate-400 break-all">
+                                {isRevealed ? item.key : maskBackupKeyForDisplay(item.key)}
+                              </code>
+                              <button
+                                type="button"
+                                onClick={() => toggleReveal(item.id)}
+                                aria-label={
+                                  isRevealed
+                                    ? `Hide API key for ${item.label}`
+                                    : `Show API key for ${item.label}`
+                                }
+                                className="p-1 text-slate-500 hover:text-slate-200 rounded transition-colors cursor-pointer"
+                              >
+                                {isRevealed ? (
+                                  <EyeOff className="w-3.5 h-3.5" />
+                                ) : (
+                                  <Eye className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                            </div>
                           </div>
-                          <div className="flex items-center gap-1.5 mt-0.5">
-                            <code className="text-[11px] font-mono text-slate-400 break-all">
-                              {isRevealed ? item.key : maskBackupKeyForDisplay(item.key)}
-                            </code>
-                            <button
-                              type="button"
-                              onClick={() => toggleReveal(item.id)}
-                              aria-label={
-                                isRevealed
-                                  ? `Hide API key for ${item.label}`
-                                  : `Show API key for ${item.label}`
-                              }
-                              className="p-1 text-slate-500 hover:text-slate-200 rounded transition-colors cursor-pointer"
-                            >
-                              {isRevealed ? (
-                                <EyeOff className="w-3.5 h-3.5" />
-                              ) : (
-                                <Eye className="w-3.5 h-3.5" />
-                              )}
-                            </button>
-                          </div>
+                        </div>
+
+                        {/* Controls: Test, Enable/Disable, Move Up/Down, Remove */}
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            disabled={isTesting}
+                            onClick={() => void handleRunKeyTest(item.id, { apiKey: item.key })}
+                            aria-label={`Test ${item.label}`}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-200 bg-slate-800/80 hover:bg-slate-700 disabled:opacity-40 border border-slate-700 rounded transition-colors cursor-pointer disabled:cursor-not-allowed"
+                          >
+                            {isTesting ? (
+                              <Loader2
+                                className="w-3 h-3 animate-spin text-cyan-400"
+                                aria-hidden="true"
+                              />
+                            ) : (
+                              <FlaskConical className="w-3 h-3 text-cyan-400" aria-hidden="true" />
+                            )}
+                            <span>{isTesting ? 'Testing...' : 'Test'}</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={item.enabled}
+                            aria-label={`${item.enabled ? 'Disable' : 'Enable'} ${item.label}`}
+                            onClick={() => handleToggleEnabled(item.id)}
+                            className={`px-2 py-1 text-[11px] font-medium border rounded transition-colors cursor-pointer ${
+                              item.enabled
+                                ? 'text-emerald-300 bg-emerald-950/60 border-emerald-800/70 hover:bg-emerald-900/50'
+                                : 'text-slate-400 bg-slate-900 border-slate-700 hover:text-slate-200'
+                            }`}
+                          >
+                            {item.enabled ? 'Enabled' : 'Disabled'}
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            onClick={() => handleMove(idx, 'up')}
+                            aria-label={`Move ${item.label} up`}
+                            title="Move up"
+                            className="p-1.5 text-slate-400 hover:text-slate-100 disabled:opacity-30 hover:bg-slate-800 rounded transition-colors cursor-pointer disabled:cursor-not-allowed"
+                          >
+                            <ArrowUp className="w-3.5 h-3.5" />
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={idx === backupKeys.length - 1}
+                            onClick={() => handleMove(idx, 'down')}
+                            aria-label={`Move ${item.label} down`}
+                            title="Move down"
+                            className="p-1.5 text-slate-400 hover:text-slate-100 disabled:opacity-30 hover:bg-slate-800 rounded transition-colors cursor-pointer disabled:cursor-not-allowed"
+                          >
+                            <ArrowDown className="w-3.5 h-3.5" />
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => handleRemove(item.id)}
+                            aria-label={`Remove ${item.label}`}
+                            title="Remove key"
+                            className="p-1.5 text-slate-400 hover:text-rose-400 hover:bg-rose-950/40 rounded transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
                         </div>
                       </div>
 
-                      {/* Controls: Enable/Disable, Move Up/Down, Remove */}
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-checked={item.enabled}
-                          aria-label={`${item.enabled ? 'Disable' : 'Enable'} ${item.label}`}
-                          onClick={() => handleToggleEnabled(item.id)}
-                          className={`px-2 py-1 text-[11px] font-medium border rounded transition-colors cursor-pointer ${
-                            item.enabled
-                              ? 'text-emerald-300 bg-emerald-950/60 border-emerald-800/70 hover:bg-emerald-900/50'
-                              : 'text-slate-400 bg-slate-900 border-slate-700 hover:text-slate-200'
-                          }`}
+                      {failureReason && (
+                        <div
+                          data-testid={`key-failure-reason-${item.id}`}
+                          className={`pl-9 text-[11px] font-mono leading-snug break-words ${failureReasonTextClass(
+                            sessionStatus
+                          )}`}
                         >
-                          {item.enabled ? 'Enabled' : 'Disabled'}
-                        </button>
+                          {failureReason}
+                        </div>
+                      )}
 
-                        <button
-                          type="button"
-                          disabled={idx === 0}
-                          onClick={() => handleMove(idx, 'up')}
-                          aria-label={`Move ${item.label} up`}
-                          title="Move up"
-                          className="p-1.5 text-slate-400 hover:text-slate-100 disabled:opacity-30 hover:bg-slate-800 rounded transition-colors cursor-pointer disabled:cursor-not-allowed"
+                      {!failureReason && testSuccess && (
+                        <div
+                          data-testid={`key-test-success-${item.id}`}
+                          className="pl-9 flex items-center gap-1.5 text-[11px] font-mono text-emerald-300"
                         >
-                          <ArrowUp className="w-3.5 h-3.5" />
-                        </button>
-
-                        <button
-                          type="button"
-                          disabled={idx === backupKeys.length - 1}
-                          onClick={() => handleMove(idx, 'down')}
-                          aria-label={`Move ${item.label} down`}
-                          title="Move down"
-                          className="p-1.5 text-slate-400 hover:text-slate-100 disabled:opacity-30 hover:bg-slate-800 rounded transition-colors cursor-pointer disabled:cursor-not-allowed"
-                        >
-                          <ArrowDown className="w-3.5 h-3.5" />
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => handleRemove(item.id)}
-                          aria-label={`Remove ${item.label}`}
-                          title="Remove key"
-                          className="p-1.5 text-slate-400 hover:text-rose-400 hover:bg-rose-950/40 rounded transition-colors cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
+                          <CheckCircle2 className="w-3 h-3 shrink-0" aria-hidden="true" />
+                          <span>
+                            OK
+                            {typeof testSuccess.latencyMs === 'number'
+                              ? ` · ${testSuccess.latencyMs}ms`
+                              : ''}
+                            {testSuccess.model ? ` · ${testSuccess.model}` : ''}
+                          </span>
+                        </div>
+                      )}
                     </div>
                   );
                 })}
