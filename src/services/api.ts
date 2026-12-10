@@ -1,6 +1,8 @@
 import type {
   BackupApiKeyPayload,
   CandidateProfile,
+  GlennBotJobsLoadResponse,
+  GlennBotSyncResponse,
   JobAnalysis,
   JobRow,
   KeyFailureSummary,
@@ -42,6 +44,53 @@ export async function fetchServerHealth(): Promise<ServerHealthResponse> {
     throw new Error(`Failed to fetch server health (${response.status})`);
   }
   return (await response.json()) as ServerHealthResponse;
+}
+
+export async function fetchGlennBotJobs(syncGdrive = true): Promise<GlennBotJobsLoadResponse> {
+  const response = await fetch(
+    `/api/glennbot-jobs?sync_gdrive=${syncGdrive ? 'true' : 'false'}`
+  );
+  const data = (await response.json().catch(() => ({}))) as Partial<GlennBotJobsLoadResponse>;
+  if (!response.ok) {
+    return {
+      connected: false,
+      jobs: [],
+      ranking: null,
+      message: data.message || `GlennBot sync failed (${response.status})`,
+    };
+  }
+  return {
+    connected: Boolean(data.connected),
+    workbookTitle: data.workbookTitle,
+    fileId: data.fileId,
+    jobs: Array.isArray(data.jobs) ? data.jobs : [],
+    ranking: data.ranking ?? null,
+    syncedAt: data.syncedAt,
+    message: data.message,
+  };
+}
+
+export async function syncGlennBotJobs(params: {
+  jobs: JobRow[];
+  ranking: PriorityRankingResult | null;
+}): Promise<GlennBotSyncResponse> {
+  const response = await fetch('/api/glennbot-jobs/sync', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      jobs: params.jobs,
+      ranking: params.ranking,
+    }),
+  });
+  const data = (await response.json().catch(() => ({}))) as Partial<GlennBotSyncResponse>;
+  if (!response.ok || !data.ok) {
+    throw new Error(data.message || `GlennBot cloud sync failed (${response.status})`);
+  }
+  return {
+    ok: true,
+    syncedAt: data.syncedAt,
+    jobCount: data.jobCount,
+  };
 }
 
 export async function requestJobAnalysis(params: {

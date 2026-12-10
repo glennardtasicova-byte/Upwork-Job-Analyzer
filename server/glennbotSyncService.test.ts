@@ -1,0 +1,254 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  RANKING_HEADERS,
+  SHEET1_HEADERS,
+  SHEET_JOBS,
+  SHEET_RANKING,
+  SHEET_SYNC_META,
+  SYNC_META_CHUNK_SIZE,
+  buildSyncSheetPayloads,
+  decodeSyncMetaSheet,
+  encodeSyncMetaCells,
+  loadJobsFromGlennBot,
+  parseGlennBotWorkbook,
+  parsePlainJobsSheet,
+  resolveGlennBotConfig,
+  type GlennBotWorkbook,
+} from './glennbotSyncService.ts';
+import type { JobRow, PriorityRankingResult } from '../src/types/jobs.ts';
+
+function makeRichJob(id: string, title: string, url: string, score = 92): JobRow {
+  return {
+    id,
+    title,
+    description: `Detailed automation description for ${title}.`.repeat(20),
+    url,
+    budget: '$650 Fixed-Price',
+    clientNotes: 'Payment Verified · USA · 5-10 proposals',
+    status: 'Analyzed',
+    createdAt: '2026-12-10T01:00:00.000Z',
+    analysis: {
+      verdict: 'STRONG FIT — APPLY',
+      overallScore: score,
+      subScores: {
+        technicalFit: 96,
+        winProbability: 89,
+        connectsROI: 93,
+        scopeClarity: 90,
+      },
+      executiveSummary: 'Exact production fit for GlennBot.',
+      matchedProof: ['SYS-02 FIFO queue + 2-Way Excel', 'GlennBot 12-module SaaS'],
+      gapsAndTraps: ['Confirm Meta webhook tokens'],
+      redFlags: ['None'],
+      implementationBlueprint: ['Step 1: FastAPI webhook', 'Step 2: openpyxl sync'],
+      bidStrategy: {
+        suggestedRateOrPrice: '$650 fixed',
+        connectsRecommendation: 'Apply immediately',
+        clarifyingQuestions: ['Do you have API credentials ready?'],
+      },
+      tailoredProposal: 'Hi — I already run this exact system in production.',
+      analyzedAt: '2026-12-10T01:05:00.000Z',
+      modelUsed: 'gemini-2.5-pro',
+    },
+  };
+}
+
+test('encodeSyncMetaCells & decodeSyncMetaSheet round-trip >65,000-char payloads in <=30k chunks and clear stale trailing chunks', () => {
+  const bigJobs: JobRow[] = Array.from({ length: 45 }, (_, i) =>
+    makeRichJob(`job-${i + 1}`, `Automation Build #${i + 1}`, `https://www.upwork.com/jobs/~${i + 1}`)
+  );
+  const ranking: PriorityRankingResult = {
+    generatedAt: '2026-12-10T01:10:00.000Z',
+    modelUsed: 'gemini-2.5-pro',
+    connectsAllocationPlan: {
+      recommendedApplyCount: 2,
+      totalEvaluated: 2,
+      estimatedConnectsStrategy: 'Bid top 2.',
+      executiveOverview: 'Strong batch.',
+    },
+    rankedJobs: [
+      {
+        jobId: 'job-1',
+        rank: 1,
+        tier: 'P1 — APPLY FIRST (Must Bid)',
+        headToHeadRationale: 'Best ROI',
+        connectsAction: 'Apply Immediately',
+        keyLeveragePoint: 'SYS-02',
+      },
+    ],
+  };
+
+  const cells = encodeSyncMetaCells(
+    { version: 1, syncedAt: '2026-12-10T01:10:00.000Z', jobs: bigJobs, ranking },
+    ['A1', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7', 'A8']
+  );
+
+  // Verify every non-empty chunk stays strictly <= 30,000 chars (under Excel 32,767 limit)
+  const nonEmptyChunks = Object.entries(cells).filter(([, v]) => v.length > 0);
+  assert.ok(nonEmptyChunks.length >= 2, 'Expected multiple chunks for large payload');
+  for (const [, chunk] of nonEmptyChunks) {
+    assert.ok(chunk.length <= SYNC_META_CHUNK_SIZE);
+  }
+
+  // Verify stale trailing cells are explicitly cleared to ""
+  const nextRowKey = `A${nonEmptyChunks.length + 1}`;
+  assert.equal(cells[nextRowKey], '');
+
+  const decoded = decodeSyncMetaSheet({ name: SHEET_SYNC_META, cells });
+  assert.ok(decoded);
+  assert.equal(decoded.jobs.length, 45);
+  assert.deepEqual(decoded.jobs[0].analysis?.matchedProof, bigJobs[0].analysis?.matchedProof);
+  assert.equal(decoded.ranking?.rankedJobs[0].jobId, 'job-1');
+});
+
+test('parsePlainJobsSheet maps flexible case-insensitive headers and falls back to Col A/B/C without headers', () => {
+  const withHeaders = parsePlainJobsSheet({
+    name: 'Sheet1',
+    cells: {
+      A1: 'Title',
+      B1: 'Requirements',
+      C1: 'Link',
+      D1: 'Rate',
+      E1: 'Notes',
+      A2: 'Self-Hosted n8n on Hetzner',
+      B2: 'Deploy n8n with Caddy SSL and systemd.',
+      C2: 'https://www.upwork.com/jobs/~hetzner1',
+      D2: '$500 Fixed',
+      E2: 'Verified · <5 proposals',
+      A3: 'XSS URL Attempt',
+      B3: 'Desc',
+      C3: 'javascript:alert(1)',
+    },
+  });
+
+  assert.equal(withHeaders.length, 2);
+  assert.equal(withHeaders[0].title, 'Self-Hosted n8n on Hetzner');
+  assert.equal(withHeaders[0].status, 'Pending');
+  assert.equal(withHeaders[0].budget, '$500 Fixed');
+  assert.equal(withHeaders[1].url, ''); // javascript: blocked
+
+  const withoutHeaders = parsePlainJobsSheet({
+    name: 'Jobs',
+    cells: {
+      A1: 'FastAPI Google Calendar Sync Bot',
+      B1: 'Build booking sync with Google Meet and Zoom.',
+      C1: 'https://www.upwork.com/jobs/~cal99',
+    },
+  });
+  assert.equal(withoutHeaders.length, 1);
+  assert.equal(withoutHeaders[0].title, 'FastAPI Google Calendar Sync Bot');
+  assert.equal(withoutHeaders[0].url, 'https://www.upwork.com/jobs/~cal99');
+});
+
+test('parseGlennBotWorkbook merges manual rows pasted into Sheet1 with lossless _SyncMeta analyses and deduplicates', () => {
+  const savedJob = makeRichJob('job-1', 'PayPal Webhook Excel Sync', 'https://www.upwork.com/jobs/~pp1');
+  const syncPayloads = buildSyncSheetPayloads({
+    jobs: [savedJob],
+    ranking: null,
+    syncedAt: '2026-12-10T01:12:00.000Z',
+  });
+
+  const sheet1Cells = { ...syncPayloads[0].cells };
+  // Simulate user manually pasting a brand new job directly inside GlennBot Spreadsheet modal on Row 3
+  sheet1Cells.A3 = 'Build WhatsApp + Telegram Bot with FastAPI';
+  sheet1Cells.B3 = 'Connect WhatsApp and Telegram bridges with human handoff.';
+  sheet1Cells.C3 = 'https://www.upwork.com/jobs/~wa2';
+  sheet1Cells.D3 = '$25/hr';
+  // And simulate a duplicate of job-1 with trailing slash on Row 4
+  sheet1Cells.A4 = 'PayPal Webhook Excel Sync (Dup)';
+  sheet1Cells.B4 = 'Duplicate entry';
+  sheet1Cells.C4 = 'https://www.upwork.com/jobs/~pp1/';
+
+  const workbook: GlennBotWorkbook = {
+    title: 'Jobs.xlsx',
+    sheet_summaries: [
+      { name: SHEET_JOBS, cells: sheet1Cells },
+      { name: SHEET_RANKING, cells: syncPayloads[1].cells },
+      { name: SHEET_SYNC_META, cells: syncPayloads[2].cells },
+    ],
+  };
+
+  const parsed = parseGlennBotWorkbook(workbook);
+  assert.equal(parsed.jobs.length, 2);
+  // First job preserves full deep analysis arrays from _SyncMeta
+  assert.equal(parsed.jobs[0].id, 'job-1');
+  assert.deepEqual(parsed.jobs[0].analysis?.implementationBlueprint, [
+    'Step 1: FastAPI webhook',
+    'Step 2: openpyxl sync',
+  ]);
+  // Second job is the new manually pasted Pending row
+  assert.equal(parsed.jobs[1].title, 'Build WhatsApp + Telegram Bot with FastAPI');
+  assert.equal(parsed.jobs[1].status, 'Pending');
+});
+
+test('buildSyncSheetPayloads writes 3 sheets and clears previously occupied rows when jobs are deleted', () => {
+  const existingWorkbook: GlennBotWorkbook = {
+    title: 'Jobs.xlsx',
+    sheet_summaries: [
+      {
+        name: SHEET_JOBS,
+        cells: {
+          A1: 'Job Title',
+          A2: 'Old Job 1',
+          A3: 'Old Job 2',
+          A4: 'Old Job 3',
+          Q4: 'old-id-3',
+        },
+      },
+      {
+        name: SHEET_RANKING,
+        cells: {
+          A1: 'Rank',
+          A2: '1',
+          A3: '2',
+        },
+      },
+      {
+        name: SHEET_SYNC_META,
+        cells: {
+          A1: '{"old":true}',
+          A2: 'trailing-chunk',
+        },
+      },
+    ],
+  };
+
+  // User deleted all jobs (Clear All)
+  const payloads = buildSyncSheetPayloads({
+    jobs: [],
+    ranking: null,
+    syncedAt: '2026-12-10T01:20:00.000Z',
+    existingWorkbook,
+  });
+
+  assert.equal(payloads.length, 3);
+  assert.equal(payloads[0].sheet_name, SHEET_JOBS);
+  assert.equal(payloads[1].sheet_name, SHEET_RANKING);
+  assert.equal(payloads[2].sheet_name, SHEET_SYNC_META);
+
+  // Headers still intact on row 1, deleted rows 2..4 explicitly cleared with ""
+  assert.equal(payloads[0].cells.A1, SHEET1_HEADERS[0]);
+  assert.equal(payloads[0].cells.A2, '');
+  assert.equal(payloads[0].cells.A3, '');
+  assert.equal(payloads[0].cells.A4, '');
+  assert.equal(payloads[0].cells.Q4, '');
+
+  assert.equal(payloads[1].cells.A1, RANKING_HEADERS[0]);
+  assert.equal(payloads[1].cells.A2, '');
+  assert.equal(payloads[1].cells.A3, '');
+
+  // Stale _SyncMeta trailing chunk cleared
+  assert.equal(payloads[2].cells.A2, '');
+});
+
+test('loadJobsFromGlennBot returns connected: false cleanly when GLENNBOT_API_KEY is unset', async () => {
+  const cfg = resolveGlennBotConfig({ GLENNBOT_API_KEY: '' });
+  assert.equal(cfg.configured, false);
+
+  const res = await loadJobsFromGlennBot({ env: { GLENNBOT_API_KEY: '' } });
+  assert.equal(res.connected, false);
+  assert.deepEqual(res.jobs, []);
+  assert.equal(res.ranking, null);
+  assert.match(res.message || '', /GLENNBOT_API_KEY not configured/);
+});

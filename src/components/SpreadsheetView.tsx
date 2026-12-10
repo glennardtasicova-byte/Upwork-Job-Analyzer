@@ -3,6 +3,8 @@ import {
   ArrowDownToLine,
   ArrowUpFromLine,
   Check,
+  Cloud,
+  CloudOff,
   ExternalLink,
   Eye,
   KeyRound,
@@ -17,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  CloudSyncStatus,
   JobRow,
   JobStatus,
   JobVerdict,
@@ -67,6 +70,11 @@ interface SpreadsheetViewProps {
   onOpenBackupKeys: () => void;
   importNotice: string | null;
   failoverNotice: string | null;
+  cloudStatus: CloudSyncStatus;
+  cloudWorkbookTitle: string;
+  cloudSyncMessage: string | null;
+  lastSyncedAt: string | null;
+  onReloadFromGlennBot: () => void;
 }
 
 type FilterTab = 'All' | JobStatus | 'STRONG FIT' | 'SKIP';
@@ -144,6 +152,11 @@ export function SpreadsheetView({
   onOpenBackupKeys,
   importNotice,
   failoverNotice,
+  cloudStatus,
+  cloudWorkbookTitle,
+  cloudSyncMessage,
+  lastSyncedAt,
+  onReloadFromGlennBot,
 }: SpreadsheetViewProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -201,7 +214,7 @@ export function SpreadsheetView({
     <div className="max-w-[1600px] mx-auto px-4 sm:px-6 py-5 space-y-4">
       {/* Structured Two-Row Executive Workspace Toolbar */}
       <div className="space-y-3 pb-4 border-b border-slate-800/80">
-        {/* Row 1: Engine Selector + Excel I/O + AI Actions */}
+        {/* Row 1: Engine Selector + GlennBot Cloud Sync + Excel I/O + AI Actions */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-3">
             <h1 className="text-base font-semibold text-slate-100 whitespace-nowrap">
@@ -217,8 +230,65 @@ export function SpreadsheetView({
               <span className="font-mono font-medium text-emerald-300">
                 {modelConfig.analysisModel}
               </span>
-              <span aria-hidden="true" className="hidden sm:inline">·</span>
-              <span className="hidden sm:inline text-slate-500">{modelConfig.thinkingLabel}</span>
+              <span aria-hidden="true" className="hidden xl:inline">·</span>
+              <span className="hidden xl:inline text-slate-500">{modelConfig.thinkingLabel}</span>
+            </div>
+
+            {/* GlennBot Cloud 2-Way Sync Status Badge + 1-Click Reload */}
+            <div className="inline-flex items-center gap-1.5">
+              <span
+                data-testid="glennbot-sync-badge"
+                title={
+                  cloudSyncMessage ||
+                  (lastSyncedAt
+                    ? `Last synced with GlennBot Automations at ${new Date(lastSyncedAt).toLocaleTimeString()}`
+                    : 'GlennBot Automations 2-way spreadsheet sync')
+                }
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-mono border rounded-md whitespace-nowrap ${
+                  cloudStatus === 'synced'
+                    ? 'text-emerald-300 bg-emerald-950/60 border-emerald-800/70'
+                    : cloudStatus === 'syncing' || cloudStatus === 'loading'
+                      ? 'text-cyan-300 bg-cyan-950/60 border-cyan-800/70'
+                      : cloudStatus === 'error'
+                        ? 'text-rose-300 bg-rose-950/60 border-rose-800/70'
+                        : 'text-slate-400 bg-slate-900/80 border-slate-800'
+                }`}
+              >
+                {cloudStatus === 'syncing' || cloudStatus === 'loading' ? (
+                  <Loader2 className="w-3 h-3 animate-spin text-cyan-400" aria-hidden="true" />
+                ) : cloudStatus === 'synced' ? (
+                  <Cloud className="w-3 h-3 text-emerald-400" aria-hidden="true" />
+                ) : (
+                  <CloudOff className="w-3 h-3 text-slate-400" aria-hidden="true" />
+                )}
+                <span>
+                  {cloudStatus === 'synced'
+                    ? `GlennBot Cloud: ${cloudWorkbookTitle} · Synced`
+                    : cloudStatus === 'loading'
+                      ? `GlennBot Cloud: Loading ${cloudWorkbookTitle}...`
+                      : cloudStatus === 'syncing'
+                        ? `GlennBot Cloud: ${cloudWorkbookTitle} · Syncing...`
+                        : cloudStatus === 'error'
+                          ? 'GlennBot Cloud: Sync Error'
+                          : 'GlennBot Cloud: Offline Cache'}
+                </span>
+              </span>
+
+              <button
+                type="button"
+                disabled={cloudStatus === 'loading' || cloudStatus === 'syncing' || batchProgress.active}
+                onClick={onReloadFromGlennBot}
+                title="Pull latest Jobs.xlsx rows from GlennBot Automations / Google Drive"
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-300 hover:text-white bg-[#0F1520] hover:bg-slate-800 disabled:opacity-45 border border-slate-700/80 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <RefreshCw
+                  className={`w-3 h-3 text-emerald-400 ${
+                    cloudStatus === 'loading' || cloudStatus === 'syncing' ? 'animate-spin' : ''
+                  }`}
+                  aria-hidden="true"
+                />
+                <span>Reload from GlennBot</span>
+              </button>
             </div>
           </div>
 
@@ -544,7 +614,23 @@ export function SpreadsheetView({
 
       {/* Spreadsheet Grid Table (Jobs.xlsx) */}
       <div className="bg-[#0F1520] border border-slate-800/90 rounded-lg overflow-hidden">
-        {visibleJobs.length === 0 ? (
+        {cloudStatus === 'loading' && jobs.length === 0 ? (
+          <div
+            role="status"
+            data-testid="cloud-loading-skeleton"
+            className="py-14 px-6 space-y-4"
+          >
+            <div className="flex items-center justify-center gap-2.5 text-sm font-medium text-cyan-200">
+              <Loader2 className="w-4 h-4 animate-spin text-cyan-400" aria-hidden="true" />
+              <span>Loading {cloudWorkbookTitle} from GlennBot Automations...</span>
+            </div>
+            <div className="max-w-3xl mx-auto space-y-2.5">
+              <div className="h-10 bg-slate-800/60 rounded animate-pulse" />
+              <div className="h-10 bg-slate-800/45 rounded animate-pulse" />
+              <div className="h-10 bg-slate-800/30 rounded animate-pulse" />
+            </div>
+          </div>
+        ) : visibleJobs.length === 0 ? (
           <div className="py-16 px-6 text-center space-y-3">
             <p className="text-sm font-medium text-slate-200">
               {jobs.length === 0
@@ -553,7 +639,9 @@ export function SpreadsheetView({
             </p>
             <p className="text-xs text-slate-400">
               {jobs.length === 0
-                ? 'Paste an Upwork job posting or import an .xlsx spreadsheet to start evaluating Connects ROI.'
+                ? cloudStatus === 'offline'
+                  ? 'Add GLENNBOT_API_KEY on the server for automatic cloud sync, or paste an Upwork job / import .xlsx to begin.'
+                  : 'Paste an Upwork job posting, import an .xlsx spreadsheet, or add rows directly in GlennBot Files Vault.'
                 : 'Clear the filter or paste a new Upwork job posting.'}
             </p>
             <div className="pt-1 flex items-center justify-center gap-2.5">

@@ -8,14 +8,11 @@ import { QuickAddModal, type NewJobPayload } from './components/QuickAddModal';
 import { DeepAnalysisDrawer } from './components/DeepAnalysisDrawer';
 import { BackupApiKeysModal } from './components/BackupApiKeysModal';
 import type { PendingImportState } from './components/WorkspaceModals';
-import {
-  DEFAULT_PROFILE,
-  INITIAL_SEED_JOBS,
-  INITIAL_SEED_RANKING,
-} from './data/defaultProfile';
+import { DEFAULT_PROFILE } from './data/defaultProfile';
 import type {
   BackupApiKeyItem,
   CandidateProfile,
+  CloudSyncStatus,
   JobRow,
   JobStatus,
   KeyFailureSummary,
@@ -34,10 +31,12 @@ import {
 import { exportJobsToXlsx, parseImportedWorkbook } from './utils/excelEngine';
 import {
   ApiRequestError,
+  fetchGlennBotJobs,
   fetchServerHealth,
   fetchServerModelConfig,
   requestJobAnalysis,
   requestPriorityRanking,
+  syncGlennBotJobs,
 } from './services/api';
 import {
   loadBackupApiKeys,
@@ -71,9 +70,8 @@ function loadFromStorage<T>(key: string, fallback: T): T {
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('spreadsheet');
-  const [jobs, setJobs] = useState<JobRow[]>(() =>
-    loadFromStorage<JobRow[]>(STORAGE_KEYS.JOBS, INITIAL_SEED_JOBS)
-  );
+  // Never load hardcoded seed jobs — real jobs come from GlennBot Cloud (or offline localStorage cache)
+  const [jobs, setJobs] = useState<JobRow[]>([]);
   const [profile, setProfile] = useState<CandidateProfile>(() => {
     try {
       return resolveStoredProfile(
@@ -85,9 +83,15 @@ export default function App() {
       return DEFAULT_PROFILE;
     }
   });
-  const [ranking, setRanking] = useState<PriorityRankingResult | null>(() =>
-    loadFromStorage<PriorityRankingResult | null>(STORAGE_KEYS.RANKING, INITIAL_SEED_RANKING)
-  );
+  const [ranking, setRanking] = useState<PriorityRankingResult | null>(null);
+  const [cloudStatus, setCloudStatus] = useState<CloudSyncStatus>('loading');
+  const [cloudConnected, setCloudConnected] = useState<boolean>(false);
+  const [cloudWorkbookTitle, setCloudWorkbookTitle] = useState<string>('Jobs.xlsx');
+  const [cloudSyncMessage, setCloudSyncMessage] = useState<string | null>(null);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [localMutationVersion, setLocalMutationVersion] = useState<number>(0);
+  const hasHydratedWorkspaceRef = useRef<boolean>(false);
+
   const [modelConfig, setModelConfig] = useState<ServerModelConfig>(DEFAULT_MODEL_CONFIG);
   const [hasEnvApiKey, setHasEnvApiKey] = useState<boolean>(true);
   const [envKeyMasked, setEnvKeyMasked] = useState<string | undefined>(undefined);
@@ -167,16 +171,89 @@ export default function App() {
     }
   }
 
-  // Keep latest refs for async batch loops
+  // Keep latest refs for async batch loops and debounced cloud sync
   const jobsRef = useRef(jobs);
   jobsRef.current = jobs;
+  const rankingRef = useRef(ranking);
+  rankingRef.current = ranking;
   const profileRef = useRef(profile);
   profileRef.current = profile;
   const backupKeysRef = useRef(backupKeys);
   backupKeysRef.current = backupKeys;
 
-  // Load authoritative .env Gemini model config & server primary key status
+  function markLocalMutation() {
+    setLocalMutationVersion((v) => v + 1);
+  }
+
+  async function loadWorkspaceFromGlennBot(options?: { initial?: boolean; silent?: boolean }) {
+    const isInitial = Boolean(options?.initial);
+    setCloudStatus(isInitial ? 'loading' : 'syncing');
+
+    try {
+      const result = await fetchGlennBotJobs(true);
+      if (result.connected) {
+        setCloudConnected(true);
+        setCloudWorkbookTitle(result.workbookTitle || 'Jobs.xlsx');
+        setJobs(result.jobs);
+        setRanking(result.ranking);
+        setSelectedIds(new Set());
+        setCloudStatus('synced');
+        setLastSyncedAt(result.syncedAt ?? new Date().toISOString());
+        setCloudSyncMessage(null);
+        hasHydratedWorkspaceRef.current = true;
+
+        if (!isInitial && !options?.silent) {
+          showNotice(
+            `Reloaded ${result.jobs.length} job${result.jobs.length === 1 ? '' : 's'} from GlennBot Cloud (${
+              result.workbookTitle || 'Jobs.xlsx'
+            }).`
+          );
+        }
+        return;
+      }
+
+      // Server reports GlennBot not configured or temporarily unreachable -> use offline localStorage cache
+      setCloudConnected(false);
+      setCloudStatus('offline');
+      setCloudSyncMessage(result.message || 'GLENNBOT_API_KEY not configured on server.');
+
+      if (isInitial) {
+        const cachedJobs = loadFromStorage<JobRow[]>(STORAGE_KEYS.JOBS, []);
+        const cachedRanking = loadFromStorage<PriorityRankingResult | null>(
+          STORAGE_KEYS.RANKING,
+          null
+        );
+        setJobs(cachedJobs);
+        setRanking(cachedRanking);
+        hasHydratedWorkspaceRef.current = true;
+      } else if (!options?.silent) {
+        showNotice(result.message || 'GlennBot Cloud is not configured — using local browser cache.');
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Unable to reach GlennBot Cloud.';
+      setCloudConnected(false);
+      setCloudStatus('offline');
+      setCloudSyncMessage(msg);
+
+      if (isInitial) {
+        const cachedJobs = loadFromStorage<JobRow[]>(STORAGE_KEYS.JOBS, []);
+        const cachedRanking = loadFromStorage<PriorityRankingResult | null>(
+          STORAGE_KEYS.RANKING,
+          null
+        );
+        setJobs(cachedJobs);
+        setRanking(cachedRanking);
+        hasHydratedWorkspaceRef.current = true;
+      } else if (!options?.silent) {
+        showNotice(`Could not reload from GlennBot Cloud: ${msg}`);
+      }
+    }
+  }
+
+  // Initial startup load from GlennBot Cloud Jobs.xlsx + authoritative .env model config
   useEffect(() => {
+    void loadWorkspaceFromGlennBot({ initial: true, silent: true });
+
     let cancelled = false;
     fetchServerHealth()
       .then((health) => {
@@ -201,13 +278,48 @@ export default function App() {
     };
   }, []);
 
+  // Debounced 2-way cloud save (~1.2s) whenever local jobs or ranking mutate while connected
+  useEffect(() => {
+    if (!cloudConnected || localMutationVersion === 0) return;
+
+    const timer = window.setTimeout(() => {
+      const currentJobs = jobsRef.current;
+      // Avoid syncing transient "Analyzing..." status mid-request; final result triggers its own sync
+      if (currentJobs.some((j) => j.status === 'Analyzing...')) {
+        return;
+      }
+
+      setCloudStatus('syncing');
+      syncGlennBotJobs({
+        jobs: currentJobs,
+        ranking: rankingRef.current,
+      })
+        .then((res) => {
+          setCloudStatus('synced');
+          setLastSyncedAt(res.syncedAt ?? new Date().toISOString());
+          setCloudSyncMessage(null);
+        })
+        .catch((err: unknown) => {
+          setCloudStatus('error');
+          setCloudSyncMessage(
+            err instanceof Error ? err.message : 'Failed to sync changes to GlennBot Cloud.'
+          );
+        });
+    }, 1200);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [localMutationVersion, cloudConnected]);
+
   // Persist backup API keys in dedicated localStorage key
   useEffect(() => {
     saveBackupApiKeys(backupKeys);
   }, [backupKeys]);
 
-  // Persist to localStorage
+  // Persist to localStorage secondary cache only after initial cloud/cache hydration completes
   useEffect(() => {
+    if (!hasHydratedWorkspaceRef.current) return;
     try {
       window.localStorage.setItem(STORAGE_KEYS.JOBS, JSON.stringify(jobs));
     } catch {
@@ -224,6 +336,7 @@ export default function App() {
   }, [profile]);
 
   useEffect(() => {
+    if (!hasHydratedWorkspaceRef.current) return;
     try {
       window.localStorage.setItem(STORAGE_KEYS.RANKING, JSON.stringify(ranking));
     } catch {
@@ -246,6 +359,7 @@ export default function App() {
 
   function handleUpdateJob(id: string, patch: Partial<JobRow>) {
     setJobs((prev) => prev.map((j) => (j.id === id ? { ...j, ...patch } : j)));
+    markLocalMutation();
   }
 
   function handleDeleteJob(id: string) {
@@ -260,6 +374,7 @@ export default function App() {
     if (inspectedJobId === id) {
       setInspectedJobId(null);
     }
+    markLocalMutation();
   }
 
   function handleDeleteSelected(ids: string[]) {
@@ -275,6 +390,7 @@ export default function App() {
     if (inspectedJobId && deletedSet.has(inspectedJobId)) {
       setInspectedJobId(null);
     }
+    markLocalMutation();
     showNotice(`Deleted ${ids.length} selected job${ids.length === 1 ? '' : 's'}.`);
   }
 
@@ -285,6 +401,7 @@ export default function App() {
     setSelectedIds(new Set());
     setInspectedJobId(null);
     if (count > 0) {
+      markLocalMutation();
       showNotice(`Cleared all ${count} job${count === 1 ? '' : 's'} from workspace.`);
     }
   }
@@ -347,6 +464,7 @@ export default function App() {
             : j
         )
       );
+      markLocalMutation();
     } catch (err: unknown) {
       if (err instanceof ApiRequestError && err.keyFailures.length > 0) {
         recordKeyOutcome(undefined, err.keyFailures);
@@ -415,6 +533,7 @@ export default function App() {
     };
 
     setJobs((prev) => [newJob, ...prev]);
+    markLocalMutation();
     if (analyzeImmediately) {
       setInspectedJobId(newJob.id);
       void runSingleAnalysis(newJob.id, newJob);
@@ -436,6 +555,7 @@ export default function App() {
       });
       recordKeyOutcome(keyUsed, keyFailures);
       setRanking(result);
+      markLocalMutation();
       setActiveTab('leaderboard');
     } catch (err: unknown) {
       if (err instanceof ApiRequestError && err.keyFailures.length > 0) {
@@ -482,6 +602,7 @@ export default function App() {
 
     if (uniqueForAppend.length > 0) {
       setJobs((prev) => [...uniqueForAppend, ...prev]);
+      markLocalMutation();
     }
 
     const dupLabel =
@@ -507,6 +628,7 @@ export default function App() {
     setRanking(null);
     setSelectedIds(new Set());
     setInspectedJobId(null);
+    markLocalMutation();
 
     const dupLabel =
       replaceDuplicateCount > 0
@@ -575,6 +697,11 @@ export default function App() {
             onOpenBackupKeys={() => setIsBackupKeysOpen(true)}
             importNotice={importNotice}
             failoverNotice={failoverNotice}
+            cloudStatus={cloudStatus}
+            cloudWorkbookTitle={cloudWorkbookTitle}
+            cloudSyncMessage={cloudSyncMessage}
+            lastSyncedAt={lastSyncedAt}
+            onReloadFromGlennBot={() => void loadWorkspaceFromGlennBot({ initial: false })}
           />
         )}
 

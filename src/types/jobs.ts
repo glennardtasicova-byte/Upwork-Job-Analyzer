@@ -152,3 +152,23 @@ export interface ServerHealthResponse {
   modelConfig: ServerModelConfig;
 }
 
+export type CloudSyncStatus = 'loading' | 'synced' | 'syncing' | 'offline' | 'error';
+
+export interface GlennBotJobsLoadResponse {
+  connected: boolean;
+  workbookTitle?: string;
+  fileId?: string;
+  jobs: JobRow[];
+  ranking: PriorityRankingResult | null;
+  syncedAt?: string;
+  message?: string;
+}
+
+export interface GlennBotSyncResponse {
+  ok: boolean;
+  syncedAt?: string;
+  jobCount?: number;
+  message?: string;
+}
+
+

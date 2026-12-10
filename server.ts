@@ -2,7 +2,7 @@ import 'dotenv/config';
 import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { CandidateProfile, JobRow } from './src/types/jobs.ts';
+import type { CandidateProfile, JobRow, PriorityRankingResult } from './src/types/jobs.ts';
 import {
   analyzeSingleJob,
   formatGeminiError,
@@ -10,6 +10,11 @@ import {
   getEnvKeyMasked,
   rankAnalyzedJobs,
 } from './server/geminiService.ts';
+import {
+  loadJobsFromGlennBot,
+  sanitizeGlennBotError,
+  syncJobsToGlennBot,
+} from './server/glennbotSyncService.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -131,6 +136,67 @@ async function startServer() {
         error: formatted.message,
         allKeysExhausted: Boolean(formatted.allKeysExhausted),
         keyFailures: formatted.keyFailures ?? [],
+      });
+    }
+  });
+
+  // GlennBot Automations 2-Way Cloud Sync: Pull Jobs.xlsx from Files Vault / Google Drive
+  app.get('/api/glennbot-jobs', async (req, res) => {
+    try {
+      const syncGdrive = req.query.sync_gdrive !== 'false';
+      const result = await loadJobsFromGlennBot({ syncGdrive });
+      res.json(result);
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error
+          ? sanitizeGlennBotError(err.message)
+          : 'Failed to load Jobs.xlsx from GlennBot Automations.';
+      res.status(502).json({
+        connected: false,
+        jobs: [],
+        ranking: null,
+        message,
+      });
+    }
+  });
+
+  // GlennBot Automations 2-Way Cloud Sync: Write Jobs.xlsx sheets back to Files Vault / Google Drive
+  app.post('/api/glennbot-jobs/sync', async (req, res) => {
+    try {
+      const { jobs, ranking } = req.body as {
+        jobs?: unknown;
+        ranking?: PriorityRankingResult | null;
+      };
+
+      if (!Array.isArray(jobs)) {
+        res.status(400).json({ ok: false, message: 'Expected jobs array in sync payload.' });
+        return;
+      }
+
+      if (jobs.length > 500) {
+        res.status(400).json({ ok: false, message: 'Cloud sync supports up to 500 job rows.' });
+        return;
+      }
+
+      const safeRanking =
+        ranking && typeof ranking === 'object' && Array.isArray(ranking.rankedJobs)
+          ? ranking
+          : null;
+
+      const result = await syncJobsToGlennBot({
+        jobs: jobs as JobRow[],
+        ranking: safeRanking,
+      });
+
+      res.json(result);
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error
+          ? sanitizeGlennBotError(err.message)
+          : 'Failed to sync Jobs.xlsx to GlennBot Automations.';
+      res.status(502).json({
+        ok: false,
+        message,
       });
     }
   });
