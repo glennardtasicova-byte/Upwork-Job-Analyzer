@@ -466,9 +466,10 @@ export function generateJobId(): string {
 }
 
 /**
- * Loads the current (v3) profile if present, or cleanly auto-upgrades a cached v2/v1 profile
- * with the latest Multilingual AI / SYS-02 and GlennBot Automations specs while preserving
- * custom user edits (e.g. targetRate, custom live systems) and leaving saved Jobs/Rankings untouched.
+ * Loads the current (v4) profile if present, or cleanly auto-upgrades a cached v3/v2/v1 profile
+ * with the latest truthful engineeringBackground, Multilingual AI / SYS-02, and GlennBot Automations
+ * specs while preserving custom user edits (e.g. targetRate, custom live systems) and leaving saved
+ * Jobs/Rankings untouched.
  */
 export function resolveStoredProfile(
   currentRaw: string | null,
@@ -524,10 +525,7 @@ export function resolveStoredProfile(
           typeof prev.upworkStatus === 'string' && prev.upworkStatus.trim()
             ? prev.upworkStatus
             : defaultProfile.upworkStatus,
-        engineeringBackground:
-          typeof prev.engineeringBackground === 'string' && prev.engineeringBackground.trim()
-            ? prev.engineeringBackground
-            : defaultProfile.engineeringBackground,
+        engineeringBackground: defaultProfile.engineeringBackground,
         portfolioUrl:
           typeof prev.portfolioUrl === 'string' && prev.portfolioUrl.trim()
             ? prev.portfolioUrl

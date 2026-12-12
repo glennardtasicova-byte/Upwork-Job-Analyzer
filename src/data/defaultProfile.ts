@@ -7,7 +7,7 @@ export const DEFAULT_PROFILE: CandidateProfile = {
   upworkStatus:
     'New/upgraded Upwork profile (0 completed Upwork contracts yet — prioritize high win-probability jobs where live interactive proof beats legacy Upwork reviews)',
   engineeringBackground:
-    'BEng Industrial Engineering + 11+ years at Epson Precision (Operations Supervisor, Process Automation Lead, Senior Engineer / Data Analyst, Kaizen, CAPA, capacity forecasting, supplier reporting)',
+    'BEng Industrial Engineering with 11+ years in Operations Leadership, Kaizen, CAPA, capacity forecasting, and supplier/Excel macro reporting at Epson Precision — now applying that systems-thinking discipline to modern AI, n8n, and Python FastAPI workflow automation.',
   coreTechStack:
     'Python, FastAPI, SQLAlchemy, PostgreSQL (Supabase), SQLite Failover, JavaScript (ES6+), HTML5, Tailwind CSS, Jinja2, Node.js, Express, n8n (Self-Hosted & Webhook Orchestration), Google Gemini API, Multilingual / Bilingual AI Auto-Detection (English, Arabic, Spanish, French, Tagalog, etc.), REST APIs (/api/v1), Webhooks, APScheduler, ThreadPoolExecutor & Atomic Deduplication Locks, RBAC & Scoped API Keys (X-API-Key / Bearer), Google Drive API v3, openpyxl (2-Way Excel Engine with =SUM/=VLOOKUP/=XLOOKUP/=FILTER), Composio OAuth (Gmail, Google Calendar/Meet, MS Outlook/Teams, Zoom, Google Contacts), IMAP/SMTP, PayPal REST API v2, Zernio Social API (FB, IG, TikTok, YouTube), TextBee SMS Gateway, WhatsApp & Telegram Bridges, Cloudinary, Chunked Media Uploads, Linux Ubuntu VPS DevOps (Hetzner, Render, systemd, Caddy, Nginx, SSL/HTTPS)',
   portfolioUrl: 'https://glennard-tasico.2.29.196.54.sslip.io/upwork#interactive-widgets',

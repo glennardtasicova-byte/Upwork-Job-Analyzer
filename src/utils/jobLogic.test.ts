@@ -206,7 +206,7 @@ test('resolveThinkingForModel uses thinkingBudget for 2.5 and thinkingLevel for 
   assert.equal(g4.thinkingBudget, undefined);
 });
 
-test('DEFAULT_PROFILE contains full 12-module GlennBot specs, Multilingual AI, and keeps SYS-01..SYS-04 intact', () => {
+test('DEFAULT_PROFILE contains full 12-module GlennBot specs, Multilingual AI, truthful engineeringBackground, and keeps SYS-01..SYS-04 intact', () => {
   assert.ok(DEFAULT_PROFILE.coreTechStack.includes('SQLite Failover'));
   assert.ok(DEFAULT_PROFILE.coreTechStack.includes('Linux Ubuntu VPS DevOps'));
   assert.ok(
@@ -214,6 +214,11 @@ test('DEFAULT_PROFILE contains full 12-module GlennBot specs, Multilingual AI, a
       'Multilingual / Bilingual AI Auto-Detection (English, Arabic, Spanish, French, Tagalog, etc.)'
     )
   );
+  assert.equal(
+    DEFAULT_PROFILE.engineeringBackground,
+    'BEng Industrial Engineering with 11+ years in Operations Leadership, Kaizen, CAPA, capacity forecasting, and supplier/Excel macro reporting at Epson Precision — now applying that systems-thinking discipline to modern AI, n8n, and Python FastAPI workflow automation.'
+  );
+  assert.equal(DEFAULT_PROFILE.engineeringBackground.includes('Process Automation Lead'), false);
   assert.ok(DEFAULT_PROFILE.evaluationRubricNotes.includes('self-hosting n8n'));
   assert.equal(DEFAULT_PROFILE.liveSystems.length, 5);
   assert.deepEqual(
@@ -229,10 +234,12 @@ test('DEFAULT_PROFILE contains full 12-module GlennBot specs, Multilingual AI, a
   assert.ok(glennbot?.proofImpact.includes('12 enterprise modules'));
 });
 
-test('resolveStoredProfile auto-upgrades v1/v2 cached profiles to v3 Multilingual AI + GlennBot specs while preserving custom edits', () => {
-  const legacyV2 = JSON.stringify({
+test('resolveStoredProfile auto-upgrades v1/v2/v3 cached profiles to v4 truthful engineeringBackground + Multilingual AI + GlennBot specs while preserving custom edits', () => {
+  const legacyV3 = JSON.stringify({
     name: 'Glennard Tasico',
     targetRate: '$25/hr custom rate',
+    engineeringBackground:
+      'BEng Industrial Engineering + 11+ years at Epson Precision (Operations Supervisor, Process Automation Lead)',
     coreTechStack: 'Old stack without multilingual AI',
     evaluationRubricNotes: 'Old rubric',
     liveSystems: [
@@ -263,8 +270,9 @@ test('resolveStoredProfile auto-upgrades v1/v2 cached profiles to v3 Multilingua
     ],
   });
 
-  const upgraded = resolveStoredProfile(null, legacyV2, DEFAULT_PROFILE);
+  const upgraded = resolveStoredProfile(null, legacyV3, DEFAULT_PROFILE);
   assert.equal(upgraded.targetRate, '$25/hr custom rate');
+  assert.equal(upgraded.engineeringBackground, DEFAULT_PROFILE.engineeringBackground);
   assert.equal(upgraded.coreTechStack, DEFAULT_PROFILE.coreTechStack);
   assert.equal(upgraded.evaluationRubricNotes, DEFAULT_PROFILE.evaluationRubricNotes);
   assert.equal(upgraded.liveSystems.length, 6);
@@ -274,10 +282,15 @@ test('resolveStoredProfile auto-upgrades v1/v2 cached profiles to v3 Multilingua
   assert.ok(glennbot?.summary.includes('Create Post Studio'));
   assert.ok(upgraded.liveSystems.some((s) => s.id === 'sys-custom-1'));
 
-  // When v3 is already saved, return v3 directly
-  const customV3 = JSON.stringify({ ...DEFAULT_PROFILE, targetRate: '$30/hr' });
-  const loadedV3 = resolveStoredProfile(customV3, legacyV2, DEFAULT_PROFILE);
-  assert.equal(loadedV3.targetRate, '$30/hr');
+  // When v4 is already saved, return v4 directly (including user edits to engineeringBackground)
+  const customV4 = JSON.stringify({
+    ...DEFAULT_PROFILE,
+    targetRate: '$30/hr',
+    engineeringBackground: 'Custom edited v4 background',
+  });
+  const loadedV4 = resolveStoredProfile(customV4, legacyV3, DEFAULT_PROFILE);
+  assert.equal(loadedV4.targetRate, '$30/hr');
+  assert.equal(loadedV4.engineeringBackground, 'Custom edited v4 background');
 });
 
 test('pruneRankingForDeletedJobs removes deleted IDs, renumbers 1..N, and clears when empty', () => {

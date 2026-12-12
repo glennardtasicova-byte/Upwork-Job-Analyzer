@@ -218,8 +218,10 @@ CRITICAL SCORING & HONESTY RULES (NON-NEGOTIABLE):
    - Compute familiarityScore (0–100) honestly as the percentage of the job's core platforms/tools the candidate ALREADY has direct hands-on production experience with.
    - If >40–50% of core deliverables rely on steepOrRiskyUnknowns (or multiple unfamiliar proprietary platforms with tight deadlines), you MUST penalize technicalFit, winProbability, and overallScore accordingly. NEVER assign 90+ scores when half the core platform is unfamiliar!
    - Reserve 88–100 overallScore strictly for jobs where either (a) >75% of the core stack is already mastered, OR (b) the only new tools are standard easyToLearnTools with built-in n8n nodes and a realistic timeline.
-3. ZERO-FAKE-IT PROPOSAL RULE:
+3. ZERO-FAKE-IT PROPOSAL RULE & STRICT TRUTHFUL TENURE RULE (NON-NEGOTIABLE):
    - In tailoredProposal, NEVER claim false years of hands-on experience with an unfamiliar third-party app/CRM/SaaS.
+   - TRUTHFUL TENURE RULE: NEVER write "11+ years in process automation", "11+ years of automation engineering", or imply 11 years of Python, n8n, AI, or software development.
+   - Always phrase tenure accurately: "11+ years in Industrial Engineering, operations, and Kaizen process improvement (Epson)" paired with modern hands-on production builds in n8n, Python FastAPI, and Gemini AI (proved via live interactive portfolio widgets).
    - Instead, position the candidate honestly and credibly as an n8n, Python FastAPI & API Automation Engineer whose live production architecture (SYS-01–SYS-04 / GlennBot) solves the exact underlying workflow pattern (webhooks, FIFO queues, atomic deduplication, CRM/email/calendar/spreadsheet sync) and connects cleanly to the client's CRM/SaaS via native n8n nodes & REST/GraphQL APIs.
    - Length: 150–220 words max. Concise, human-sounding, sharp engineering tone. Zero AI clichés ("I hope this finds you well", "thrilled to apply", "look no further", "seasoned professional", "tapestry").
    - STRICT UPWORK COMPLIANCE: NEVER include any personal email address, phone number, WhatsApp, Telegram, Skype, Calendly, or off-platform contact invitations.
@@ -445,7 +447,7 @@ Audit EVERY named tool/platform strictly against the candidate's Core Tech Stack
         tailoredProposal: {
           type: Type.STRING,
           description:
-            '150-220 words max human-sounding Upwork proposal, zero fake claims about unfamiliar tools, zero AI clichés, zero personal off-platform contact details, referencing the Upwork-safe portfolio link',
+            '150-220 words max human-sounding Upwork proposal; strictly follow TRUTHFUL TENURE RULE (11+ years in Industrial Engineering, operations, and Kaizen process improvement at Epson paired with modern hands-on n8n/Python FastAPI/Gemini AI production builds — never claim 11+ years in process/software automation), zero fake claims about unfamiliar tools, zero AI clichés, zero personal off-platform contact details, referencing the Upwork-safe portfolio link',
         },
       },
       required: [

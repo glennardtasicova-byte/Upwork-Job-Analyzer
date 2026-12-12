@@ -53,7 +53,8 @@ const STORAGE_KEYS = {
   JOBS: 'upwork_fit_engine_jobs_v1',
   PROFILE_V1_LEGACY: 'upwork_fit_engine_profile_v1',
   PROFILE_V2_LEGACY: 'upwork_fit_engine_profile_v2',
-  PROFILE: 'upwork_fit_engine_profile_v3',
+  PROFILE_V3_LEGACY: 'upwork_fit_engine_profile_v3',
+  PROFILE: 'upwork_fit_engine_profile_v4',
   RANKING: 'upwork_fit_engine_ranking_v1',
 };
 
@@ -82,7 +83,8 @@ export default function App() {
     try {
       return resolveStoredProfile(
         window.localStorage.getItem(STORAGE_KEYS.PROFILE),
-        window.localStorage.getItem(STORAGE_KEYS.PROFILE_V2_LEGACY) ??
+        window.localStorage.getItem(STORAGE_KEYS.PROFILE_V3_LEGACY) ??
+          window.localStorage.getItem(STORAGE_KEYS.PROFILE_V2_LEGACY) ??
           window.localStorage.getItem(STORAGE_KEYS.PROFILE_V1_LEGACY),
         DEFAULT_PROFILE
       );
