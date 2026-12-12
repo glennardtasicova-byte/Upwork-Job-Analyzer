@@ -189,19 +189,8 @@ export function formatGeminiError(err: unknown): {
   };
 }
 
-export async function analyzeSingleJob(params: {
-  job: Pick<JobRow, 'title' | 'description' | 'url' | 'budget' | 'clientNotes'>;
-  profile: CandidateProfile;
-  backupApiKeys?: unknown;
-}): Promise<{
-  analysis: JobAnalysis;
-  keyUsed: KeyUsedMeta;
-  keyFailures: KeyFailureSummary[];
-}> {
-  const { job, profile, backupApiKeys } = params;
-  const { analysisModel: model } = getActiveModelConfig();
-
-  const systemInstruction = `You are a brutally honest, senior Upwork bid strategist and technical architect evaluating an Upwork job posting for ${profile.name}.
+export function buildAnalyzeJobSystemInstruction(profile: CandidateProfile): string {
+  return `You are a brutally honest, senior Upwork bid strategist and technical architect evaluating an Upwork job posting for ${profile.name}.
 Your #1 objective is to protect Connects and maximize the probability of landing strong contracts and initial 5-star Upwork reviews.
 Never flatter or sugarcoat. If a job is a Connects trap, unrealistic budget, vague scope, or poor technical fit, say so directly and issue "SKIP — DO NOT APPLY".
 
@@ -236,8 +225,43 @@ CRITICAL SCORING & HONESTY RULES (NON-NEGOTIABLE):
      * whatClientActuallyWants: Crystal-clear, zero-jargon Taglish / plain-English translation of the ENTIRE job using direct analogies to GlennBot modules (e.g., Contacts CRM, Spread Sheet, Queue, Calendar, n8n webhooks) — explain the actual business flow step-by-step in simple language.
      * unfamiliarToolGlossary: Plain-English definitions for every unfamiliar app, platform, or domain jargon term in the job post (e.g., "HubSpot Deal Stage", "Monday.com Board/Item", "Private App Token").
      * preInterviewPrepChecklist: 3–5 concrete, hands-on 30-minute sandbox steps to do BEFORE applying or hopping on a client call (e.g., free developer account signup, creating an API token, testing the exact n8n node).
+6. GENERIC / AI-TEMPLATE HIGH-RATE TRAP RULE (CRITICAL):
+   - Detect short, vague, or generic AI-template job posts (e.g., description under ~650 characters, no specific CRM/workflow/platform stack named, filled with generic buzzwords like "natural language processing, machine learning, and chatbot frameworks" without concrete deliverables).
+   - On Upwork, vague high-rate posts ($35+/hr) get flooded with 50+ proposals from Top Rated Plus veterans and often never hire.
+   - For a candidate with 0 Upwork reviews, NEVER give a vague/generic template post 80+ winProbability or 85+ overallScore just because the posted hourly rate is high:
+     * Cap subScores.winProbability at <= 45
+     * Cap subScores.scopeClarity at <= 65
+     * Cap overallScore at <= 74 (max verdict: "BORDERLINE — CONSIDER", never "STRONG FIT — APPLY")
+     * Explicitly call out the "Generic / Template High-Competition Trap" in redFlags.
+7. COMPOUND MULTI-API & DEADLINE CRUNCH RULE:
+   - Do NOT evaluate easyToLearnTools purely one-by-one in isolation.
+   - If a job requires 3 or more unfamiliar third-party APIs/platforms simultaneously (even if each individually is an easyToLearnTool like Apollo + Mailchimp + Monday GraphQL + Claude) COMBINED with an aggressive deadline (e.g., 48–72 hour prototype or <=10-day full multi-workstream build), treat this as Compound Delivery Risk:
+     * Cap subScores.winProbability at <= 68 and overallScore at <= 80.
+     * Explicitly flag the cumulative API ramp-up + tight deadline risk in gapsAndTraps and redFlags.
+8. 0-REVIEW FIRST-WIN CATALYST RULE:
+   - When the candidate currently has 0 completed Upwork jobs/reviews, securing the FIRST verified 5-star review is a top strategic multiplier.
+   - A modest fixed-price prototype ($50–$300) that has ALL of the following:
+     (a) >=85% familiarityScore / direct 1:1 match to GlennBot or SYS-01..04,
+     (b) a detailed, serious-buyer specification (>=1,000 characters), AND
+     (c) explicit technical screening questions (which filter out spam bots and deter $50+/hr veterans)
+     has genuinely HIGH real-world win probability (82–92) and high strategic connectsROI (85–95), especially when the client mentions future/ongoing implementations. Do NOT penalize its win probability or rank just because the initial fixed price is small.
 
 ${formatProfileContext(profile)}`;
+}
+
+export async function analyzeSingleJob(params: {
+  job: Pick<JobRow, 'title' | 'description' | 'url' | 'budget' | 'clientNotes'>;
+  profile: CandidateProfile;
+  backupApiKeys?: unknown;
+}): Promise<{
+  analysis: JobAnalysis;
+  keyUsed: KeyUsedMeta;
+  keyFailures: KeyFailureSummary[];
+}> {
+  const { job, profile, backupApiKeys } = params;
+  const { analysisModel: model } = getActiveModelConfig();
+  const systemInstruction = buildAnalyzeJobSystemInstruction(profile);
+  const descriptionLength = (job.description || '').trim().length;
 
   const prompt = `Perform a deep, brutally honest technical, tool-familiarity & commercial fit analysis of the following Upwork job posting:
 
@@ -253,10 +277,10 @@ ${job.budget || 'Not specified'}
 CLIENT NOTES (Verification, Spend, Proposals, Location, etc.):
 ${job.clientNotes || 'Not provided'}
 
-JOB DESCRIPTION / REQUIREMENTS:
+JOB DESCRIPTION / REQUIREMENTS (${descriptionLength} chars):
 ${job.description}
 
-Audit EVERY named tool/platform strictly against the candidate's Core Tech Stack and Live Systems, apply the Honest Familiarity Penalty if major deliverables rely on unfamiliar or steep/risky software, enforce the Zero-Fake-It Proposal Rule and Realistic Connects Boosting Rule, and generate the complete Plain-English/Taglish Job Translator & 30-Minute Crash Course. Return strict JSON matching the schema.`;
+Audit EVERY named tool/platform strictly against the candidate's Core Tech Stack and Live Systems, apply the Honest Familiarity Penalty if major deliverables rely on unfamiliar or steep/risky software, enforce the Generic/AI-Template High-Rate Trap Rule, Compound Multi-API & Deadline Crunch Rule, 0-Review First-Win Catalyst Rule, Zero-Fake-It Proposal Rule, Truthful Tenure Rule, and Realistic Connects Boosting Rule, and generate the complete Plain-English/Taglish Job Translator & 30-Minute Crash Course. Return strict JSON matching the schema.`;
 
   const config = buildModelConfig(model, {
     systemInstruction,
@@ -493,6 +517,79 @@ Audit EVERY named tool/platform strictly against the candidate's Core Tech Stack
   };
 }
 
+export function buildRankJobsSystemInstruction(profile: CandidateProfile): string {
+  return `You are a ruthless, high-precision executive Connects portfolio strategist for ${profile.name}.
+You are performing a Second-Pass Head-to-Head Cross-Job Comparison across ALL analyzed Upwork opportunities.
+Your job is to order them strictly from #1 (highest leverage opportunity to apply to FIRST) down to #N (lowest leverage / save Connects).
+Explicitly compare jobs against each other in headToHeadRationale—explain WHY #1 outranks #2 and #3 (e.g., higher stack Familiarity Score, zero steep/risky unknown software, faster path to first 5-star Upwork review, strongest exact live demo match to SYS-01..SYS-04 or GlennBot, lower proposal competition, superior Connects ROI, cleaner scope).
+
+TOOL FAMILIARITY & CONNECTS BOOSTING RULES FOR RANKING:
+- Explicitly factor familiarityScore and steepOrRiskyUnknowns into your ordering: jobs where the candidate already masters the stack (or only faces standard easyToLearnTools needing <2 hours of n8n/API prep) MUST rank above jobs relying heavily on risky/unfamiliar proprietary software.
+- Realistic Connects Boosting: Do NOT recommend heavy Connects boosting by default. Recommend "Apply Standard" when proposals are low (<10) or budget is modest; only suggest boosting on high-value ($1,000+ or strong retainer) jobs with high familiarity (>=75%).
+
+HEAD-TO-HEAD CALIBRATION RULES (0-REVIEW REAL-WORLD STRATEGY):
+- 0-REVIEW FIRST-WIN PRIORITY: While the candidate has 0 Upwork reviews, reserve the top P1 (#1–#2) slots for the highest realistic win probability + clean delivery jobs:
+  1) Clean, specific-stack mid/high-value builds ($500–$2,500) with <=2 easy new tools, clear Phase 1 scope, and strong live demo proof; AND
+  2) High-match (>=85% familiarity), detailed (>=1,000 chars) small fixed-price prototypes ($50–$300) with screening questions that serve as a low-competition, fast first 5-star review catalyst. Do NOT bury a 95%-match detailed $50–$300 prototype at #5 behind generic high-rate posts or risky 4-API rush builds!
+- GENERIC HIGH-RATE POST CAP: Any short/vague/template job post (<650 chars with no concrete named workflow/CRM stack) must NEVER be placed in "P1 — APPLY FIRST (Must Bid)" regardless of high hourly rate ($35–$50/hr). Cap it at "P2 — STRONG BACKUP" or "P3 — OPTIONAL (Only if Extra Connects)" and rank it below specific-stack jobs and high-match first-review prototypes.
+- COMPOUND MULTI-API + DEADLINE CRUNCH CAP: Any job requiring 3+ unfamiliar third-party APIs under a tight timeline (<=72h prototype or <=10-day full multi-module delivery) must be capped at "P2 — STRONG BACKUP" (never P1 ahead of cleaner 1–2 tool builds or high-match first-review prototypes).
+- CONNECTS CONSERVATION: Default to "Apply Standard" or "Apply Standard (No Boost)" on modest budgets or low-competition jobs; only suggest "Apply & Boost Moderately" on specific-stack $1,000+ P1 jobs with >=75% familiarity and clean Phase 1 delivery risk.
+
+Assign every job exactly one of these Priority Tiers:
+- "P1 — APPLY FIRST (Must Bid)"
+- "P2 — STRONG BACKUP"
+- "P3 — OPTIONAL (Only if Extra Connects)"
+- "DO NOT APPLY (Save Connects)"
+
+${formatProfileContext(profile)}`;
+}
+
+export function buildRankJobDigest(analyzedJobs: JobRow[]): string {
+  return analyzedJobs
+    .map((job, idx) => {
+      const a = job.analysis!;
+      const famStr =
+        typeof a.familiarityScore === 'number' ? `${a.familiarityScore}%` : 'Legacy audit (N/A)';
+      const knownList = a.toolFamiliarity?.knownTools?.join(', ') || 'Not itemized';
+      const easyCount = a.toolFamiliarity?.easyToLearnTools?.length ?? 0;
+      const steepCount = a.toolFamiliarity?.steepOrRiskyUnknowns?.length ?? 0;
+      const easyList =
+        a.toolFamiliarity?.easyToLearnTools
+          ?.map((t) => `${t.tool} (${t.prepHours})`)
+          .join(', ') || 'None';
+      const steepList =
+        a.toolFamiliarity?.steepOrRiskyUnknowns
+          ?.map((t) => `${t.tool} [${t.prepHours}]`)
+          .join(', ') || 'None';
+      const descriptionLength = (job.description || '').trim().length;
+      const descriptionExcerpt = (job.description || '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 350);
+
+      return `
+[JOB ${idx + 1}]
+jobId: ${job.id}
+Title: ${job.title}
+Status: ${job.status}
+Budget: ${job.budget || 'Not specified'}
+Client Notes: ${job.clientNotes || 'Not provided'}
+Description Length: ${descriptionLength} chars
+First-Pass Verdict: ${a.verdict}
+Overall Score: ${a.overallScore}/100 (Tech: ${a.subScores.technicalFit}, WinProb: ${a.subScores.winProbability}, ConnectsROI: ${a.subScores.connectsROI}, ScopeClarity: ${a.subScores.scopeClarity}, Familiarity: ${famStr})
+Easy New Tools Count: ${easyCount} | Steep Unknowns Count: ${steepCount}
+Tool Familiarity Breakdown: Known=[${knownList}] | Easy New Tools=[${easyList}] | Steep/Risky Unknowns=[${steepList}]
+Description Excerpt: ${descriptionExcerpt}
+Executive Summary: ${a.executiveSummary}
+Matched Proof: ${a.matchedProof.join(' | ')}
+Gaps & Traps: ${a.gapsAndTraps.join(' | ')}
+Red Flags: ${a.redFlags.join(' | ')}
+Bid Strategy: ${a.bidStrategy.suggestedRateOrPrice} — ${a.bidStrategy.connectsRecommendation}
+`.trim();
+    })
+    .join('\n\n---\n\n');
+}
+
 export async function rankAnalyzedJobs(params: {
   jobs: JobRow[];
   profile: CandidateProfile;
@@ -514,59 +611,12 @@ export async function rankAnalyzedJobs(params: {
     throw err;
   }
 
-  const systemInstruction = `You are a ruthless, high-precision executive Connects portfolio strategist for ${profile.name}.
-You are performing a Second-Pass Head-to-Head Cross-Job Comparison across ALL analyzed Upwork opportunities.
-Your job is to order them strictly from #1 (highest leverage opportunity to apply to FIRST) down to #N (lowest leverage / save Connects).
-Explicitly compare jobs against each other in headToHeadRationale—explain WHY #1 outranks #2 and #3 (e.g., higher stack Familiarity Score, zero steep/risky unknown software, faster path to first 5-star Upwork review, strongest exact live demo match to SYS-01..SYS-04 or GlennBot, lower proposal competition, superior Connects ROI, cleaner scope).
-
-TOOL FAMILIARITY & CONNECTS BOOSTING RULES FOR RANKING:
-- Explicitly factor familiarityScore and steepOrRiskyUnknowns into your ordering: jobs where the candidate already masters the stack (or only faces standard easyToLearnTools needing <2 hours of n8n/API prep) MUST rank above jobs relying heavily on risky/unfamiliar proprietary software.
-- Realistic Connects Boosting: Do NOT recommend heavy Connects boosting by default. Recommend "Apply Standard" when proposals are low (<10) or budget is modest; only suggest boosting on high-value ($1,000+ or strong retainer) jobs with high familiarity (>=75%).
-
-Assign every job exactly one of these Priority Tiers:
-- "P1 — APPLY FIRST (Must Bid)"
-- "P2 — STRONG BACKUP"
-- "P3 — OPTIONAL (Only if Extra Connects)"
-- "DO NOT APPLY (Save Connects)"
-
-${formatProfileContext(profile)}`;
-
-  const jobDigest = analyzedJobs
-    .map((job, idx) => {
-      const a = job.analysis!;
-      const famStr =
-        typeof a.familiarityScore === 'number' ? `${a.familiarityScore}%` : 'Legacy audit (N/A)';
-      const knownList = a.toolFamiliarity?.knownTools?.join(', ') || 'Not itemized';
-      const easyList =
-        a.toolFamiliarity?.easyToLearnTools
-          ?.map((t) => `${t.tool} (${t.prepHours})`)
-          .join(', ') || 'None';
-      const steepList =
-        a.toolFamiliarity?.steepOrRiskyUnknowns
-          ?.map((t) => `${t.tool} [${t.prepHours}]`)
-          .join(', ') || 'None';
-
-      return `
-[JOB ${idx + 1}]
-jobId: ${job.id}
-Title: ${job.title}
-Status: ${job.status}
-Budget: ${job.budget || 'Not specified'}
-Client Notes: ${job.clientNotes || 'Not provided'}
-First-Pass Verdict: ${a.verdict}
-Overall Score: ${a.overallScore}/100 (Tech: ${a.subScores.technicalFit}, WinProb: ${a.subScores.winProbability}, ConnectsROI: ${a.subScores.connectsROI}, ScopeClarity: ${a.subScores.scopeClarity}, Familiarity: ${famStr})
-Tool Familiarity Breakdown: Known=[${knownList}] | Easy New Tools=[${easyList}] | Steep/Risky Unknowns=[${steepList}]
-Executive Summary: ${a.executiveSummary}
-Matched Proof: ${a.matchedProof.join(' | ')}
-Gaps & Traps: ${a.gapsAndTraps.join(' | ')}
-Red Flags: ${a.redFlags.join(' | ')}
-Bid Strategy: ${a.bidStrategy.suggestedRateOrPrice} — ${a.bidStrategy.connectsRecommendation}
-`.trim();
-    })
-    .join('\n\n---\n\n');
+  const systemInstruction = buildRankJobsSystemInstruction(profile);
+  const jobDigest = buildRankJobDigest(analyzedJobs);
 
   const prompt = `Compare all ${analyzedJobs.length} analyzed Upwork jobs head-to-head and produce the definitive execution order (#1 to #${analyzedJobs.length}) and Connects Allocation Plan.
 Rank jobs the candidate truly masters (or can prep in <2 hours via standard n8n/REST APIs) above jobs burdened by steep/risky unfamiliar platforms.
+Enforce all 0-Review Head-to-Head Calibration Rules: prioritize clean specific-stack builds and high-match (>=85% familiarity) detailed first-review prototypes in P1, cap short/vague (<650 chars) high-rate template posts and 3+ unfamiliar API deadline-crunch builds out of P1, and conserve Connects.
 Include EVERY single jobId exactly once in rankedJobs.
 
 ANALYZED JOBS TO COMPARE:
