@@ -1,4 +1,5 @@
 import type {
+  AuthStatusResponse,
   BackupApiKeyPayload,
   CandidateProfile,
   GlennBotJobsLoadResponse,
@@ -31,10 +32,54 @@ export class ApiRequestError extends Error {
   }
 }
 
+export async function fetchAuthStatus(): Promise<AuthStatusResponse> {
+  const response = await fetch('/api/auth/status');
+  if (!response.ok) {
+    throw new ApiRequestError(`Failed to check auth status (${response.status})`, response.status);
+  }
+  return (await response.json()) as AuthStatusResponse;
+}
+
+export async function loginWithPasscode(password: string): Promise<{
+  ok: boolean;
+  authRequired: boolean;
+  authenticated: boolean;
+  error?: string;
+}> {
+  const response = await fetch('/api/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password }),
+  });
+  const data = (await response.json().catch(() => ({}))) as {
+    ok?: boolean;
+    authRequired?: boolean;
+    authenticated?: boolean;
+    error?: string;
+  };
+  if (!response.ok || !data.ok) {
+    return {
+      ok: false,
+      authRequired: true,
+      authenticated: false,
+      error: data.error || `Login failed (HTTP ${response.status})`,
+    };
+  }
+  return {
+    ok: true,
+    authRequired: Boolean(data.authRequired),
+    authenticated: Boolean(data.authenticated),
+  };
+}
+
+export async function logoutSession(): Promise<void> {
+  await fetch('/api/auth/logout', { method: 'POST' });
+}
+
 export async function fetchServerModelConfig(): Promise<ServerModelConfig> {
   const response = await fetch('/api/config');
   if (!response.ok) {
-    throw new Error(`Failed to fetch model config (${response.status})`);
+    throw new ApiRequestError(`Failed to fetch model config (${response.status})`, response.status);
   }
   return (await response.json()) as ServerModelConfig;
 }
@@ -42,7 +87,7 @@ export async function fetchServerModelConfig(): Promise<ServerModelConfig> {
 export async function fetchServerHealth(): Promise<ServerHealthResponse> {
   const response = await fetch('/api/health');
   if (!response.ok) {
-    throw new Error(`Failed to fetch server health (${response.status})`);
+    throw new ApiRequestError(`Failed to fetch server health (${response.status})`, response.status);
   }
   return (await response.json()) as ServerHealthResponse;
 }
@@ -79,6 +124,9 @@ export async function fetchGlennBotJobs(syncGdrive = true): Promise<GlennBotJobs
   const response = await fetch(
     `/api/glennbot-jobs?sync_gdrive=${syncGdrive ? 'true' : 'false'}`
   );
+  if (response.status === 401) {
+    throw new ApiRequestError('Authentication required.', 401);
+  }
   const data = (await response.json().catch(() => ({}))) as Partial<GlennBotJobsLoadResponse>;
   if (!response.ok) {
     return {
@@ -111,9 +159,15 @@ export async function syncGlennBotJobs(params: {
       ranking: params.ranking,
     }),
   });
+  if (response.status === 401) {
+    throw new ApiRequestError('Authentication required.', 401);
+  }
   const data = (await response.json().catch(() => ({}))) as Partial<GlennBotSyncResponse>;
   if (!response.ok || !data.ok) {
-    throw new Error(data.message || `GlennBot cloud sync failed (${response.status})`);
+    throw new ApiRequestError(
+      data.message || `GlennBot cloud sync failed (${response.status})`,
+      response.status
+    );
   }
   return {
     ok: true,

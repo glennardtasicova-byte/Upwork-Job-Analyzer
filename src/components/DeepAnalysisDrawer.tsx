@@ -8,6 +8,7 @@ import {
   Pencil,
   RefreshCw,
   ShieldCheck,
+  Video,
   X,
 } from 'lucide-react';
 import type { GeminiModelId, JobRow, JobStatus, JobVerdict } from '../types/jobs';
@@ -61,6 +62,7 @@ export function DeepAnalysisDrawer({
   onAnalyzeJob,
 }: DeepAnalysisDrawerProps) {
   const [copied, setCopied] = useState(false);
+  const [copiedLoom, setCopiedLoom] = useState(false);
   const [isEditingInput, setIsEditingInput] = useState(false);
   const [editTitle, setEditTitle] = useState('');
   const [editUrl, setEditUrl] = useState('');
@@ -77,6 +79,7 @@ export function DeepAnalysisDrawer({
       setEditDescription(job.description);
       setIsEditingInput(false);
       setCopied(false);
+      setCopiedLoom(false);
     }
   }, [job?.id]);
 
@@ -87,6 +90,12 @@ export function DeepAnalysisDrawer({
   const safeHref = sanitizeExternalUrl(job.url);
   const compliance = analysis ? checkUpworkCompliance(analysis.tailoredProposal) : null;
   const proposalWords = analysis ? countWords(analysis.tailoredProposal) : 0;
+  const loomScriptText =
+    analysis && analysis.verdict !== 'SKIP — DO NOT APPLY'
+      ? (analysis.loomScript || '').trim()
+      : '';
+  const loomWords = loomScriptText ? countWords(loomScriptText) : 0;
+  const loomCompliance = loomScriptText ? checkUpworkCompliance(loomScriptText) : null;
   const unfamiliarTools = getUnfamiliarToolsList(analysis);
   const hasFamiliarityScore = typeof analysis?.familiarityScore === 'number';
 
@@ -100,6 +109,18 @@ export function DeepAnalysisDrawer({
       // Fallback if clipboard API restricted
       setCopied(true);
       setTimeout(() => setCopied(false), 2200);
+    }
+  }
+
+  async function handleCopyLoomScript() {
+    if (!loomScriptText) return;
+    try {
+      await navigator.clipboard.writeText(loomScriptText);
+      setCopiedLoom(true);
+      setTimeout(() => setCopiedLoom(false), 2200);
+    } catch {
+      setCopiedLoom(true);
+      setTimeout(() => setCopiedLoom(false), 2200);
     }
   }
 
@@ -205,7 +226,11 @@ export function DeepAnalysisDrawer({
                 <option value="Pending">Pending</option>
                 <option value="Analyzed">Analyzed</option>
                 <option value="Applied">Applied</option>
+                <option value="Viewed">Viewed</option>
+                <option value="Interviewing">Interviewing</option>
+                <option value="Won">Won</option>
                 <option value="Skipped">Skipped</option>
+                <option value="Ghosted">Ghosted</option>
               </select>
 
               <button
@@ -643,6 +668,65 @@ export function DeepAnalysisDrawer({
                   {analysis.tailoredProposal}
                 </div>
               </section>
+
+              {/* 8. 60-Second Loom Video Pitch Script (non-SKIP jobs only) */}
+              {loomScriptText && (
+                <section
+                  data-testid="loom-script-section"
+                  className="space-y-2.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <h3 className="inline-flex items-center gap-1.5 text-sm font-semibold text-cyan-200">
+                        <Video className="w-4 h-4 text-cyan-400" aria-hidden="true" />
+                        <span>60-Second Loom Video Script</span>
+                      </h3>
+                      <span className="font-mono text-xs tabular-nums text-slate-400">
+                        {loomWords} words · ~60s
+                      </span>
+                      {loomCompliance?.isCompliant ? (
+                        <span className="inline-flex items-center gap-1 text-xs text-emerald-400">
+                          <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Upwork ToS Safe</span>
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 text-xs text-amber-400">
+                          <AlertTriangle className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Check Contact Details</span>
+                        </span>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={handleCopyLoomScript}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-950 bg-cyan-400 hover:bg-cyan-300 rounded-md transition-colors cursor-pointer"
+                    >
+                      {copiedLoom ? (
+                        <>
+                          <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Copied Loom Script</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Copy Loom Script</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+
+                  {loomCompliance && !loomCompliance.isCompliant && (
+                    <div className="p-3 bg-amber-950/50 border border-amber-800/80 rounded-md text-xs text-amber-200">
+                      Compliance Alert: {loomCompliance.warnings.join(' · ')}
+                    </div>
+                  )}
+
+                  <div className="p-4 bg-[#090D14] border border-cyan-900/70 rounded-lg text-sm text-slate-200 whitespace-pre-wrap leading-relaxed">
+                    {loomScriptText}
+                  </div>
+                </section>
+              )}
 
               {/* Original Description Reference */}
               <details className="bg-[#0F1520] border border-slate-800 rounded-lg">

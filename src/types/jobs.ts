@@ -7,7 +7,16 @@ export interface ServerModelConfig {
   thinkingLabel: string;
 }
 
-export type JobStatus = 'Pending' | 'Analyzing...' | 'Analyzed' | 'Applied' | 'Skipped';
+export type JobStatus =
+  | 'Pending'
+  | 'Analyzing...'
+  | 'Analyzed'
+  | 'Applied'
+  | 'Viewed'
+  | 'Interviewing'
+  | 'Won'
+  | 'Skipped'
+  | 'Ghosted';
 
 export type JobVerdict =
   | 'STRONG FIT — APPLY'
@@ -75,6 +84,7 @@ export interface JobAnalysis {
     clarifyingQuestions: string[];
   };
   tailoredProposal: string;
+  loomScript?: string;
   analyzedAt: string;
   modelUsed: GeminiModelId;
 }
@@ -141,6 +151,9 @@ export interface KpiStats {
   p1MustApply: number;
   skipSaved: number;
   applied: number;
+  viewed: number;
+  interviewing: number;
+  won: number;
   pending: number;
 }
 
@@ -193,9 +206,16 @@ export interface TestBackupKeyResult {
   reason?: string;
 }
 
+export interface AuthStatusResponse {
+  authRequired: boolean;
+  authenticated: boolean;
+}
+
 export interface ServerHealthResponse {
   ok: boolean;
-  hasApiKey: boolean;
+  authRequired: boolean;
+  authenticated: boolean;
+  hasApiKey?: boolean;
   envKeyMasked?: string;
   modelConfig: ServerModelConfig;
 }

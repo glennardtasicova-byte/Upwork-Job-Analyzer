@@ -346,6 +346,10 @@ function normalizeStatus(raw: unknown, hasAnalysis: boolean): JobStatus {
   if (typeof raw === 'string') {
     const lower = raw.trim().toLowerCase();
     if (lower === 'applied') return 'Applied';
+    if (lower === 'viewed') return 'Viewed';
+    if (lower === 'interviewing' || lower === 'interview') return 'Interviewing';
+    if (lower === 'won' || lower === 'hired') return 'Won';
+    if (lower === 'ghosted' || lower === 'no response') return 'Ghosted';
     if (lower === 'skipped' || lower === 'skip') return 'Skipped';
     if (lower === 'analyzed') return 'Analyzed';
     if (lower === 'pending') return 'Pending';

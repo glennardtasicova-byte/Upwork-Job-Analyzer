@@ -318,3 +318,39 @@ test('buildSyncSheetPayloads writes Familiarity Score & Unfamiliar Tools to Shee
   );
 });
 
+test('GlennBot 2-way sync round-trips new bid funnel statuses (Viewed, Interviewing, Won, Ghosted) and loomScript', () => {
+  const funnelJobs: JobRow[] = [
+    { ...makeRichJob('f-1', 'RAG Chatbot Build', 'https://www.upwork.com/jobs/~f1'), status: 'Viewed' },
+    {
+      ...makeRichJob('f-2', 'n8n FastAPI Webhook Sync', 'https://www.upwork.com/jobs/~f2'),
+      status: 'Interviewing',
+    },
+    { ...makeRichJob('f-3', 'Hetzner Deployment', 'https://www.upwork.com/jobs/~f3'), status: 'Won' },
+    { ...makeRichJob('f-4', 'Old Unanswered Bid', 'https://www.upwork.com/jobs/~f4'), status: 'Ghosted' },
+  ];
+  funnelJobs[1].analysis!.loomScript =
+    'Hook: Hi! Saw your FastAPI + n8n requirement. Live Proof: Sharing GlennBot on screen with pgvector RAG. Next Step: Message me here on Upwork for a 10-minute walkthrough.';
+
+  const payloads = buildSyncSheetPayloads({
+    jobs: funnelJobs,
+    ranking: null,
+    syncedAt: '2026-12-16T00:00:00.000Z',
+  });
+
+  const workbook: GlennBotWorkbook = {
+    title: 'Jobs.xlsx',
+    sheet_summaries: [
+      { name: SHEET_JOBS, cells: payloads[0].cells },
+      { name: SHEET_RANKING, cells: payloads[1].cells },
+      { name: SHEET_SYNC_META, cells: payloads[2].cells },
+    ],
+  };
+
+  const parsed = parseGlennBotWorkbook(workbook);
+  assert.deepEqual(
+    parsed.jobs.map((j) => j.status),
+    ['Viewed', 'Interviewing', 'Won', 'Ghosted']
+  );
+  assert.ok(parsed.jobs[1].analysis?.loomScript?.includes('pgvector RAG'));
+});
+

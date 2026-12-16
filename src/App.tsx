@@ -7,6 +7,7 @@ import { ProfileRubricView } from './components/ProfileRubricView';
 import { QuickAddModal, type NewJobPayload } from './components/QuickAddModal';
 import { DeepAnalysisDrawer } from './components/DeepAnalysisDrawer';
 import { BackupApiKeysModal } from './components/BackupApiKeysModal';
+import { PasscodeGate } from './components/PasscodeGate';
 import type { PendingImportState } from './components/WorkspaceModals';
 import { DEFAULT_PROFILE } from './data/defaultProfile';
 import type {
@@ -35,9 +36,11 @@ import {
 import { exportJobsToXlsx, parseImportedWorkbook } from './utils/excelEngine';
 import {
   ApiRequestError,
+  fetchAuthStatus,
   fetchGlennBotJobs,
   fetchServerHealth,
   fetchServerModelConfig,
+  logoutSession,
   requestJobAnalysis,
   requestPriorityRanking,
   syncGlennBotJobs,
@@ -54,9 +57,19 @@ const STORAGE_KEYS = {
   PROFILE_V1_LEGACY: 'upwork_fit_engine_profile_v1',
   PROFILE_V2_LEGACY: 'upwork_fit_engine_profile_v2',
   PROFILE_V3_LEGACY: 'upwork_fit_engine_profile_v3',
-  PROFILE: 'upwork_fit_engine_profile_v4',
+  PROFILE_V4_LEGACY: 'upwork_fit_engine_profile_v4',
+  PROFILE: 'upwork_fit_engine_profile_v5',
   RANKING: 'upwork_fit_engine_ranking_v1',
 };
+
+const PRESERVED_FUNNEL_STATUSES: ReadonlySet<JobStatus> = new Set<JobStatus>([
+  'Applied',
+  'Viewed',
+  'Interviewing',
+  'Won',
+  'Skipped',
+  'Ghosted',
+]);
 
 const DEFAULT_MODEL_CONFIG: ServerModelConfig = {
   analysisModel: 'gemini-2.5-pro',
@@ -76,6 +89,10 @@ function loadFromStorage<T>(key: string, fallback: T): T {
 }
 
 export default function App() {
+  const [authChecked, setAuthChecked] = useState<boolean>(false);
+  const [authRequired, setAuthRequired] = useState<boolean>(false);
+  const [authenticated, setAuthenticated] = useState<boolean>(false);
+
   const [activeTab, setActiveTab] = useState<ActiveTab>('spreadsheet');
   // Never load hardcoded seed jobs — real jobs come from GlennBot Cloud (or offline localStorage cache)
   const [jobs, setJobs] = useState<JobRow[]>([]);
@@ -83,7 +100,8 @@ export default function App() {
     try {
       return resolveStoredProfile(
         window.localStorage.getItem(STORAGE_KEYS.PROFILE),
-        window.localStorage.getItem(STORAGE_KEYS.PROFILE_V3_LEGACY) ??
+        window.localStorage.getItem(STORAGE_KEYS.PROFILE_V4_LEGACY) ??
+          window.localStorage.getItem(STORAGE_KEYS.PROFILE_V3_LEGACY) ??
           window.localStorage.getItem(STORAGE_KEYS.PROFILE_V2_LEGACY) ??
           window.localStorage.getItem(STORAGE_KEYS.PROFILE_V1_LEGACY),
         DEFAULT_PROFILE
@@ -271,6 +289,12 @@ export default function App() {
         showNotice(result.message || 'GlennBot Cloud is not configured — using local browser cache.');
       }
     } catch (err: unknown) {
+      if (err instanceof ApiRequestError && err.status === 401) {
+        setAuthRequired(true);
+        setAuthenticated(false);
+        hasHydratedWorkspaceRef.current = false;
+        return;
+      }
       const msg = err instanceof Error ? err.message : 'Unable to reach GlennBot Cloud.';
       setCloudConnected(false);
       setCloudStatus('offline');
@@ -291,8 +315,33 @@ export default function App() {
     }
   }
 
-  // Initial startup load from GlennBot Cloud Jobs.xlsx + authoritative .env model config
+  // Step 1: Check server-side passcode auth status BEFORE loading any Jobs.xlsx data
   useEffect(() => {
+    let cancelled = false;
+    fetchAuthStatus()
+      .then((status) => {
+        if (cancelled) return;
+        setAuthRequired(Boolean(status.authRequired));
+        setAuthenticated(Boolean(status.authenticated));
+        setAuthChecked(true);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        // Fallback cleanly if local dev preview doesn't gate
+        setAuthRequired(false);
+        setAuthenticated(true);
+        setAuthChecked(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Step 2: Hydrate GlennBot Cloud Jobs.xlsx + authoritative .env model config once unlocked
+  useEffect(() => {
+    if (!authChecked) return;
+    if (authRequired && !authenticated) return;
+
     void loadWorkspaceFromGlennBot({ initial: true, silent: true });
 
     let cancelled = false;
@@ -317,11 +366,28 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [authChecked, authRequired, authenticated]);
+
+  async function handleLogout() {
+    try {
+      await logoutSession();
+    } catch {
+      // Clear local state regardless
+    }
+    hasHydratedWorkspaceRef.current = false;
+    setJobs([]);
+    setRanking(null);
+    setSelectedIds(new Set());
+    setInspectedJobId(null);
+    setCloudConnected(false);
+    setCloudStatus('loading');
+    setAuthenticated(false);
+  }
 
   // Debounced 2-way cloud save (~1.2s) whenever local jobs or ranking mutate while connected
   useEffect(() => {
     if (!cloudConnected || localMutationVersion === 0) return;
+    if (authRequired && !authenticated) return;
 
     const timer = window.setTimeout(() => {
       const currentJobs = jobsRef.current;
@@ -341,6 +407,11 @@ export default function App() {
           setCloudSyncMessage(null);
         })
         .catch((err: unknown) => {
+          if (err instanceof ApiRequestError && err.status === 401) {
+            setAuthRequired(true);
+            setAuthenticated(false);
+            return;
+          }
           setCloudStatus('error');
           setCloudSyncMessage(
             err instanceof Error ? err.message : 'Failed to sync changes to GlennBot Cloud.'
@@ -351,7 +422,7 @@ export default function App() {
     return () => {
       window.clearTimeout(timer);
     };
-  }, [localMutationVersion, cloudConnected]);
+  }, [localMutationVersion, cloudConnected, authRequired, authenticated]);
 
   // Persist backup API keys in dedicated localStorage key
   useEffect(() => {
@@ -517,10 +588,9 @@ export default function App() {
     const targetJob = overrideJob ?? jobsRef.current.find((j) => j.id === jobId);
     if (!targetJob) return;
 
-    const prevStatus: JobStatus =
-      targetJob.status === 'Applied' || targetJob.status === 'Skipped'
-        ? targetJob.status
-        : 'Pending';
+    const prevStatus: JobStatus = PRESERVED_FUNNEL_STATUSES.has(targetJob.status)
+      ? targetJob.status
+      : 'Pending';
 
     setJobs((prev) =>
       prev.map((j) =>
@@ -543,7 +613,7 @@ export default function App() {
             ? {
                 ...j,
                 analysis,
-                status: prevStatus === 'Applied' || prevStatus === 'Skipped' ? prevStatus : 'Analyzed',
+                status: PRESERVED_FUNNEL_STATUSES.has(prevStatus) ? prevStatus : 'Analyzed',
                 errorMessage: undefined,
               }
             : j
@@ -551,6 +621,11 @@ export default function App() {
       );
       markLocalMutation();
     } catch (err: unknown) {
+      if (err instanceof ApiRequestError && err.status === 401) {
+        setAuthRequired(true);
+        setAuthenticated(false);
+        return;
+      }
       if (err instanceof ApiRequestError && err.keyFailures.length > 0) {
         recordKeyOutcome(undefined, err.keyFailures);
       }
@@ -560,7 +635,7 @@ export default function App() {
           j.id === jobId
             ? {
                 ...j,
-                status: j.analysis ? 'Analyzed' : prevStatus,
+                status: j.analysis && prevStatus === 'Pending' ? 'Analyzed' : prevStatus,
                 errorMessage: message,
               }
             : j
@@ -666,7 +741,9 @@ export default function App() {
   }
 
   async function handleGeneratePriorityRanking() {
-    const analyzedJobs = jobsRef.current.filter((j) => Boolean(j.analysis));
+    const analyzedJobs = jobsRef.current.filter(
+      (j) => Boolean(j.analysis) && j.status !== 'Pending' && j.status !== 'Analyzing...'
+    );
     if (analyzedJobs.length === 0) return;
 
     setIsRankingLoading(true);
@@ -683,6 +760,11 @@ export default function App() {
       markLocalMutation();
       setActiveTab('leaderboard');
     } catch (err: unknown) {
+      if (err instanceof ApiRequestError && err.status === 401) {
+        setAuthRequired(true);
+        setAuthenticated(false);
+        return;
+      }
       if (err instanceof ApiRequestError && err.keyFailures.length > 0) {
         recordKeyOutcome(undefined, err.keyFailures);
       }
@@ -775,6 +857,24 @@ export default function App() {
     [backupKeys]
   );
 
+  if (!authChecked) {
+    return (
+      <div className="min-h-screen bg-[#090D14] text-slate-300 flex items-center justify-center">
+        <div className="text-xs font-mono text-slate-400">Checking workspace access...</div>
+      </div>
+    );
+  }
+
+  if (authRequired && !authenticated) {
+    return (
+      <PasscodeGate
+        onUnlocked={() => {
+          setAuthenticated(true);
+        }}
+      />
+    );
+  }
+
   return (
     <div className="min-h-screen bg-[#090D14] text-slate-100 flex flex-col">
       <TopBar
@@ -785,6 +885,8 @@ export default function App() {
         hasEnvApiKey={hasEnvApiKey}
         enabledBackupKeyCount={enabledBackupKeyCount}
         rankedCount={validRankedCount}
+        authRequired={authRequired}
+        onLogout={() => void handleLogout()}
       />
 
       <KpiStrip stats={kpiStats} />

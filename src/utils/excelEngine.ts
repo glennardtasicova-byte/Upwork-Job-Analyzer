@@ -28,7 +28,11 @@ function pickField(row: Record<string, unknown>, candidates: string[]): string {
 }
 
 function parseStatus(raw: string): JobStatus {
-  const lower = raw.toLowerCase();
+  const lower = raw.trim().toLowerCase();
+  if (lower.includes('won') || lower.includes('hired')) return 'Won';
+  if (lower.includes('interview')) return 'Interviewing';
+  if (lower.includes('viewed')) return 'Viewed';
+  if (lower.includes('ghost')) return 'Ghosted';
   if (lower.includes('applied')) return 'Applied';
   if (lower.includes('skip')) return 'Skipped';
   if (lower.includes('analyzed')) return 'Analyzed';
@@ -125,6 +129,7 @@ export function buildJobsWorkbook(
       'Red Flags': a ? a.redFlags.join('\n• ') : '',
       'Bid Strategy': bidSummary,
       'Tailored Proposal': a?.tailoredProposal ?? '',
+      'Loom Script': a?.loomScript ?? '',
       Status: job.status,
     };
   });
@@ -152,6 +157,7 @@ export function buildJobsWorkbook(
             'Red Flags': '',
             'Bid Strategy': '',
             'Tailored Proposal': '',
+            'Loom Script': '',
             Status: '',
           },
         ]
@@ -176,6 +182,7 @@ export function buildJobsWorkbook(
     { wch: 36 }, // Red Flags
     { wch: 42 }, // Bid Strategy
     { wch: 56 }, // Tailored Proposal
+    { wch: 48 }, // Loom Script
     { wch: 14 }, // Status
   ];
 

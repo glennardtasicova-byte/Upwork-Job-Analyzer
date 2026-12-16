@@ -245,6 +245,12 @@ CRITICAL SCORING & HONESTY RULES (NON-NEGOTIABLE):
      (b) a detailed, serious-buyer specification (>=1,000 characters), AND
      (c) explicit technical screening questions (which filter out spam bots and deter $50+/hr veterans)
      has genuinely HIGH real-world win probability (82–92) and high strategic connectsROI (85–95), especially when the client mentions future/ongoing implementations. Do NOT penalize its win probability or rank just because the initial fixed price is small.
+9. 60-SECOND LOOM VIDEO PITCH SCRIPT RULE:
+   - Generate loomScript as a crisp 60-second spoken video script (strictly 90–120 words) structured in 3 labeled beats:
+     Hook -> Live Portfolio Proof -> Next Step
+   - Tailor it directly to this job's workflow and the specific live system (SYS-01..SYS-04 or GlennBot) the candidate should screen-share.
+   - Enforce the EXACT same TRUTHFUL TENURE RULE (never claim 11+ years in process/software automation; pair 11+ years Epson Industrial Engineering/operations with modern hands-on n8n/FastAPI/Gemini/pgvector builds) and STRICT UPWORK COMPLIANCE RULE (zero personal email, phone number, WhatsApp, Telegram, Calendly, or off-platform contact invitations — always close by inviting the client to reply on Upwork).
+   - If verdict is "SKIP — DO NOT APPLY", return an empty string "" for loomScript.
 
 ${formatProfileContext(profile)}`;
 }
@@ -473,6 +479,11 @@ Audit EVERY named tool/platform strictly against the candidate's Core Tech Stack
           description:
             '150-220 words max human-sounding Upwork proposal; strictly follow TRUTHFUL TENURE RULE (11+ years in Industrial Engineering, operations, and Kaizen process improvement at Epson paired with modern hands-on n8n/Python FastAPI/Gemini AI production builds — never claim 11+ years in process/software automation), zero fake claims about unfamiliar tools, zero AI clichés, zero personal off-platform contact details, referencing the Upwork-safe portfolio link',
         },
+        loomScript: {
+          type: Type.STRING,
+          description:
+            'Crisp 60-second (90-120 words) 3-part spoken Loom video pitch script (Hook -> Live Portfolio Proof -> Next Step) obeying the Truthful Tenure Rule and Strict Upwork ToS Compliance Rule (zero off-platform contact details). Return empty string "" when verdict is "SKIP — DO NOT APPLY".',
+        },
       },
       required: [
         'verdict',
@@ -488,6 +499,7 @@ Audit EVERY named tool/platform strictly against the candidate's Core Tech Stack
         'implementationBlueprint',
         'bidStrategy',
         'tailoredProposal',
+        'loomScript',
       ],
     },
   });

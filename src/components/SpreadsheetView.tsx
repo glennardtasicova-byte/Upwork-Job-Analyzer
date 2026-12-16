@@ -86,14 +86,16 @@ interface SpreadsheetViewProps {
   onReloadFromGlennBot: () => void;
 }
 
-type FilterTab = 'All' | JobStatus | 'STRONG FIT' | 'SKIP';
+type FilterTab = 'All' | JobStatus | 'STRONG FIT' | 'SKIP' | 'APPLIED_FUNNEL';
 
 const FILTER_TABS: { id: FilterTab; label: string }[] = [
   { id: 'All', label: 'All' },
   { id: 'Pending', label: 'Pending' },
   { id: 'Analyzed', label: 'Analyzed' },
   { id: 'STRONG FIT', label: 'Strong Fit' },
-  { id: 'Applied', label: 'Applied' },
+  { id: 'APPLIED_FUNNEL', label: 'Applied' },
+  { id: 'Interviewing', label: 'Interviewing' },
+  { id: 'Won', label: 'Won' },
   { id: 'SKIP', label: 'Skip' },
 ];
 
@@ -127,8 +129,16 @@ function statusClass(status: JobStatus): string {
       return 'text-emerald-300 bg-emerald-950/60 border-emerald-800/70';
     case 'Applied':
       return 'text-cyan-200 bg-cyan-900/50 border-cyan-700/80';
+    case 'Viewed':
+      return 'text-indigo-200 bg-indigo-950/70 border-indigo-700/80';
+    case 'Interviewing':
+      return 'text-amber-200 bg-amber-950/70 border-amber-600/80';
+    case 'Won':
+      return 'text-emerald-100 bg-emerald-800/70 border-emerald-500/80';
     case 'Skipped':
       return 'text-rose-300 bg-rose-950/60 border-rose-800/70';
+    case 'Ghosted':
+      return 'text-slate-400 bg-slate-900/90 border-slate-700/80';
   }
 }
 
@@ -190,7 +200,9 @@ export function SpreadsheetView({
 
   const pendingJobs = jobs.filter((j) => j.status === 'Pending');
   const failedJobs = jobs.filter((j) => Boolean(j.errorMessage));
-  const analyzedJobsCount = jobs.filter((j) => Boolean(j.analysis)).length;
+  const analyzedJobsCount = jobs.filter(
+    (j) => Boolean(j.analysis) && j.status !== 'Pending' && j.status !== 'Analyzing...'
+  ).length;
 
   const duplicateInfo = useMemo(() => findDuplicateUrlGroups(jobs), [jobs]);
   const inlineDuplicateJob = useMemo(
@@ -977,8 +989,20 @@ export function SpreadsheetView({
                             <option value="Applied" className="bg-[#0F1520] text-cyan-200">
                               Applied
                             </option>
+                            <option value="Viewed" className="bg-[#0F1520] text-indigo-200">
+                              Viewed
+                            </option>
+                            <option value="Interviewing" className="bg-[#0F1520] text-amber-200">
+                              Interviewing
+                            </option>
+                            <option value="Won" className="bg-[#0F1520] text-emerald-200">
+                              Won
+                            </option>
                             <option value="Skipped" className="bg-[#0F1520] text-rose-300">
                               Skipped
+                            </option>
+                            <option value="Ghosted" className="bg-[#0F1520] text-slate-400">
+                              Ghosted
                             </option>
                           </select>
                         )}

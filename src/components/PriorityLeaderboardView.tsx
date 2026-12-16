@@ -18,7 +18,11 @@ import type {
   PriorityTier,
   ServerModelConfig,
 } from '../types/jobs';
-import { getUnfamiliarToolsList, sanitizeExternalUrl } from '../utils/jobLogic';
+import {
+  getUnfamiliarToolsList,
+  isSubmittedFunnelStatus,
+  sanitizeExternalUrl,
+} from '../utils/jobLogic';
 
 interface PriorityLeaderboardViewProps {
   jobs: JobRow[];
@@ -251,8 +255,9 @@ export function PriorityLeaderboardView({
               const job = jobMap.get(item.jobId)!;
               const analysis = job.analysis;
               const safeUrl = sanitizeExternalUrl(job.url);
-              const isApplied = job.status === 'Applied';
+              const isSubmitted = isSubmittedFunnelStatus(job.status);
               const isSkipped = job.status === 'Skipped';
+              const isGhosted = job.status === 'Ghosted';
               const unfamiliarTools = getUnfamiliarToolsList(analysis);
 
               return (
@@ -280,14 +285,29 @@ export function PriorityLeaderboardView({
                             >
                               {item.tier}
                             </span>
-                            {isApplied && (
-                              <span className="text-xs font-medium text-cyan-300">
-                                · Marked Applied
+                            {isSubmitted && (
+                              <span
+                                className={`text-xs font-medium ${
+                                  job.status === 'Won'
+                                    ? 'text-emerald-300'
+                                    : job.status === 'Interviewing'
+                                      ? 'text-amber-300'
+                                      : job.status === 'Viewed'
+                                        ? 'text-indigo-300'
+                                        : 'text-cyan-300'
+                                }`}
+                              >
+                                · {job.status}
                               </span>
                             )}
                             {isSkipped && (
                               <span className="text-xs font-medium text-rose-300">
                                 · Marked Skipped
+                              </span>
+                            )}
+                            {isGhosted && (
+                              <span className="text-xs font-medium text-slate-400">
+                                · Ghosted
                               </span>
                             )}
                           </div>
@@ -445,16 +465,16 @@ export function PriorityLeaderboardView({
                       <button
                         type="button"
                         onClick={() =>
-                          onUpdateJobStatus(job.id, isApplied ? 'Analyzed' : 'Applied')
+                          onUpdateJobStatus(job.id, isSubmitted ? 'Analyzed' : 'Applied')
                         }
                         className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                          isApplied
+                          isSubmitted
                             ? 'text-cyan-200 bg-cyan-950/70 border-cyan-700'
                             : 'text-slate-300 bg-transparent hover:bg-slate-800 border-slate-700'
                         }`}
                       >
                         <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>{isApplied ? 'Applied' : 'Mark Applied'}</span>
+                        <span>{isSubmitted ? job.status : 'Mark Applied'}</span>
                       </button>
 
                       <button

@@ -1,4 +1,4 @@
-import { KeyRound, Plus } from 'lucide-react';
+import { KeyRound, Lock, Plus } from 'lucide-react';
 
 export type ActiveTab = 'spreadsheet' | 'leaderboard' | 'profile';
 
@@ -10,6 +10,8 @@ interface TopBarProps {
   hasEnvApiKey: boolean;
   enabledBackupKeyCount: number;
   rankedCount: number;
+  authRequired?: boolean;
+  onLogout?: () => void;
 }
 
 const TABS: { id: ActiveTab; label: string }[] = [
@@ -26,6 +28,8 @@ export function TopBar({
   hasEnvApiKey,
   enabledBackupKeyCount,
   rankedCount,
+  authRequired = false,
+  onLogout,
 }: TopBarProps) {
   const poolLabel = hasEnvApiKey
     ? enabledBackupKeyCount > 0
@@ -113,6 +117,19 @@ export function TopBar({
             <Plus className="w-4 h-4" aria-hidden="true" />
             <span>Quick Add Job</span>
           </button>
+
+          {authRequired && onLogout && (
+            <button
+              type="button"
+              onClick={onLogout}
+              aria-label="Lock workspace and log out"
+              title="Lock workspace and log out"
+              className="inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium text-slate-400 hover:text-rose-200 bg-[#0F1520] hover:bg-rose-950/50 border border-slate-700/80 hover:border-rose-800/70 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">Lock</span>
+            </button>
+          )}
         </div>
       </div>
 

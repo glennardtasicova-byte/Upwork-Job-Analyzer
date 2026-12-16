@@ -5,6 +5,9 @@ interface KpiStripProps {
 }
 
 export function KpiStrip({ stats }: KpiStripProps) {
+  const hasFunnelBreakdown =
+    stats.viewed > 0 || stats.interviewing > 0 || stats.won > 0;
+
   const items = [
     {
       label: 'Total Jobs',
@@ -38,6 +41,7 @@ export function KpiStrip({ stats }: KpiStripProps) {
       value: stats.applied,
       valueClass: 'text-cyan-400',
       subtext: 'Proposals submitted',
+      isAppliedTile: true,
     },
   ];
 
@@ -65,6 +69,28 @@ export function KpiStrip({ stats }: KpiStripProps) {
                 </span>
                 <span className="text-xs text-slate-500 truncate">{item.subtext}</span>
               </div>
+              {item.isAppliedTile && hasFunnelBreakdown && (
+                <div
+                  data-testid="kpi-funnel-breakdown"
+                  className="mt-1.5 flex flex-wrap items-center gap-1.5"
+                >
+                  {stats.viewed > 0 && (
+                    <span className="inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono tabular-nums text-indigo-200 bg-indigo-950/70 border border-indigo-800/70 rounded">
+                      {stats.viewed} Viewed
+                    </span>
+                  )}
+                  {stats.interviewing > 0 && (
+                    <span className="inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono tabular-nums text-amber-200 bg-amber-950/70 border border-amber-700/70 rounded">
+                      {stats.interviewing} Interviewing
+                    </span>
+                  )}
+                  {stats.won > 0 && (
+                    <span className="inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono tabular-nums text-emerald-200 bg-emerald-950/70 border border-emerald-700/70 rounded">
+                      {stats.won} Won
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
           ))}
         </div>

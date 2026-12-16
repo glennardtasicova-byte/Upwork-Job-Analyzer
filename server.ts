@@ -17,29 +17,129 @@ import {
   syncJobsToGlennBot,
 } from './server/glennbotSyncService.ts';
 
+import {
+  buildSessionCookieHeader,
+  createApiAuthMiddleware,
+  createSessionToken,
+  isRequestAuthenticated,
+  isRequestSecure,
+  resolveAuthGateConfig,
+  verifyPasscodeTimingSafe,
+  type AuthGateConfig,
+} from './server/authGate.ts';
+
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-async function startServer() {
+export function createApiApp(options?: {
+  getAuthConfig?: () => AuthGateConfig;
+}): express.Express {
   const app = express();
-  const port = Number(process.env.PORT) || 3000;
+  const getAuthConfig = options?.getAuthConfig ?? (() => resolveAuthGateConfig(process.env));
 
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '2mb' }));
+
+  // Lightweight in-memory brute-force guard for passcode login attempts (per IP)
+  const failedAttemptsByIp = new Map<string, { count: number; resetAt: number }>();
+  const LOGIN_WINDOW_MS = 5 * 60 * 1000;
+  const MAX_FAILED_ATTEMPTS = 12;
+
+  // Public auth status check
+  app.get('/api/auth/status', (req, res) => {
+    const config = getAuthConfig();
+    const authenticated = isRequestAuthenticated(req, config);
+    res.json({
+      authRequired: config.authRequired,
+      authenticated,
+    });
+  });
+
+  // Public passcode login endpoint (timing-safe comparison + HMAC-SHA256 HttpOnly cookie)
+  app.post('/api/auth/login', (req, res) => {
+    const config = getAuthConfig();
+    if (!config.authRequired) {
+      res.json({ ok: true, authRequired: false, authenticated: true });
+      return;
+    }
+
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    const now = Date.now();
+    const record = failedAttemptsByIp.get(clientIp);
+    if (record && record.resetAt > now && record.count >= MAX_FAILED_ATTEMPTS) {
+      res.status(429).json({
+        ok: false,
+        error: 'Too many failed passcode attempts. Please wait a few minutes and try again.',
+      });
+      return;
+    }
+
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    if (!password || !verifyPasscodeTimingSafe(password, config.accessPassword)) {
+      const nextCount = record && record.resetAt > now ? record.count + 1 : 1;
+      failedAttemptsByIp.set(clientIp, {
+        count: nextCount,
+        resetAt: record && record.resetAt > now ? record.resetAt : now + LOGIN_WINDOW_MS,
+      });
+      res.status(401).json({
+        ok: false,
+        error: 'Invalid workspace passcode.',
+      });
+      return;
+    }
+
+    failedAttemptsByIp.delete(clientIp);
+    const token = createSessionToken(config, now);
+    res.setHeader(
+      'Set-Cookie',
+      buildSessionCookieHeader(token, { secure: isRequestSecure(req, config) })
+    );
+    res.json({
+      ok: true,
+      authRequired: true,
+      authenticated: true,
+    });
+  });
+
+  // Public logout endpoint (clears HttpOnly session cookie)
+  app.post('/api/auth/logout', (req, res) => {
+    const config = getAuthConfig();
+    res.setHeader(
+      'Set-Cookie',
+      buildSessionCookieHeader('', { secure: isRequestSecure(req, config), maxAge: 0 })
+    );
+    res.json({
+      ok: true,
+      authRequired: config.authRequired,
+      authenticated: !config.authRequired,
+    });
+  });
+
+  // Non-secret health endpoint (never exposes envKeyMasked when unauthenticated)
+  app.get('/api/health', (req, res) => {
+    const config = getAuthConfig();
+    const authenticated = isRequestAuthenticated(req, config);
+    const envKeyMasked = authenticated ? getEnvKeyMasked() : undefined;
+    res.json({
+      ok: true,
+      authRequired: config.authRequired,
+      authenticated,
+      modelConfig: getActiveModelConfig(),
+      ...(authenticated
+        ? {
+            hasApiKey: Boolean(envKeyMasked),
+            envKeyMasked,
+          }
+        : {}),
+    });
+  });
+
+  // Protect ALL remaining /api/* endpoints when APP_ACCESS_PASSWORD is set
+  app.use('/api', createApiAuthMiddleware(getAuthConfig));
 
   // Exposes non-secret active Gemini model resolved strictly from .env
   app.get('/api/config', (_req, res) => {
     res.json(getActiveModelConfig());
-  });
-
-  // Health endpoint (never exposes raw server API keys)
-  app.get('/api/health', (_req, res) => {
-    const envKeyMasked = getEnvKeyMasked();
-    res.json({
-      ok: true,
-      hasApiKey: Boolean(envKeyMasked),
-      envKeyMasked,
-      modelConfig: getActiveModelConfig(),
-    });
   });
 
   // Lightweight single-key diagnostic ping against active GEMINI_MODEL from .env (never logs keys)
@@ -228,6 +328,13 @@ async function startServer() {
     }
   });
 
+  return app;
+}
+
+async function startServer() {
+  const app = createApiApp();
+  const port = Number(process.env.PORT) || 3000;
+
   // Mount Vite middleware in dev, or serve static dist in production
   if (process.env.NODE_ENV === 'production') {
     const distPath = path.resolve(__dirname, 'dist');
@@ -245,14 +352,21 @@ async function startServer() {
   }
 
   const activeConfig = getActiveModelConfig();
+  const authConfig = resolveAuthGateConfig(process.env);
   app.listen(port, '0.0.0.0', () => {
     console.log(
-      `Upwork Job Fit Analyzer server listening on http://0.0.0.0:${port} | GEMINI_MODEL=${activeConfig.analysisModel} (${activeConfig.source})`
+      `Upwork Job Fit Analyzer server listening on http://0.0.0.0:${port} | GEMINI_MODEL=${activeConfig.analysisModel} (${activeConfig.source}) | AuthGate=${authConfig.authRequired ? 'ENABLED' : 'OPEN'}`
     );
   });
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start server:', err);
-  process.exit(1);
-});
+const isDirectEntry =
+  Boolean(process.argv[1]) && path.resolve(process.argv[1]) === path.resolve(__filename);
+
+if (isDirectEntry) {
+  startServer().catch((err) => {
+    console.error('Failed to start server:', err);
+    process.exit(1);
+  });
+}
+

@@ -126,14 +126,54 @@ test('normalizePriorityRanking keeps valid jobs and appends missing analyzed job
   assert.equal(result.rankedJobs[2].rank, 3);
 });
 
-test('computeKpiStats accurately counts totals, P1, skips, and applied', () => {
+test('computeKpiStats accurately counts totals, P1, skips, funnel statuses, and never double-counts Pending/Analyzing rows with cached analysis', () => {
   const stats = computeKpiStats(INITIAL_SEED_JOBS, INITIAL_SEED_RANKING);
   assert.equal(stats.total, 4);
   assert.equal(stats.analyzed, 3);
   assert.equal(stats.p1MustApply, 2);
   assert.equal(stats.skipSaved, 1);
   assert.equal(stats.applied, 0);
+  assert.equal(stats.viewed, 0);
+  assert.equal(stats.interviewing, 0);
+  assert.equal(stats.won, 0);
   assert.equal(stats.pending, 1);
+
+  // Regression check: 16 jobs where 1 row was re-queued to Pending (while still holding old analysis)
+  // must report Total 16, Analyzed 15, Pending 1 (never Analyzed 16 + Pending 1).
+  const baseAnalyzed = INITIAL_SEED_JOBS[0];
+  const sixteenJobs = Array.from({ length: 16 }, (_, idx) => {
+    if (idx === 0) {
+      return {
+        ...baseAnalyzed,
+        id: 'job-requeued',
+        status: 'Pending' as const,
+      };
+    }
+    if (idx === 1) return { ...baseAnalyzed, id: 'job-applied', status: 'Applied' as const };
+    if (idx === 2) return { ...baseAnalyzed, id: 'job-viewed', status: 'Viewed' as const };
+    if (idx === 3)
+      return { ...baseAnalyzed, id: 'job-interview', status: 'Interviewing' as const };
+    if (idx === 4) return { ...baseAnalyzed, id: 'job-won', status: 'Won' as const };
+    if (idx === 5) return { ...baseAnalyzed, id: 'job-ghosted', status: 'Ghosted' as const };
+    return { ...baseAnalyzed, id: `job-an-${idx}`, status: 'Analyzed' as const };
+  });
+
+  const kpi16 = computeKpiStats(sixteenJobs, null);
+  assert.equal(kpi16.total, 16);
+  assert.equal(kpi16.analyzed, 15);
+  assert.equal(kpi16.pending, 1);
+  assert.equal(kpi16.applied, 4); // Applied + Viewed + Interviewing + Won
+  assert.equal(kpi16.viewed, 1);
+  assert.equal(kpi16.interviewing, 1);
+  assert.equal(kpi16.won, 1);
+
+  // Also ensure Analyzing... with cached analysis is counted in pending, not analyzed
+  const analyzingRequeued = sixteenJobs.map((j) =>
+    j.id === 'job-requeued' ? { ...j, status: 'Analyzing...' as const } : j
+  );
+  const kpiAnalyzing = computeKpiStats(analyzingRequeued, null);
+  assert.equal(kpiAnalyzing.analyzed, 15);
+  assert.equal(kpiAnalyzing.pending, 1);
 });
 
 test('filterJobs filters by status, verdict shortcuts, and search query', () => {
@@ -206,7 +246,16 @@ test('resolveThinkingForModel uses thinkingBudget for 2.5 and thinkingLevel for 
   assert.equal(g4.thinkingBudget, undefined);
 });
 
-test('DEFAULT_PROFILE contains full 12-module GlennBot specs, Multilingual AI, truthful engineeringBackground, and keeps SYS-01..SYS-04 intact', () => {
+test('DEFAULT_PROFILE reflects live Hetzner + pgvector Hybrid RAG stack with ZERO Supabase/Cloudinary references', () => {
+  const serializedProfile = JSON.stringify(DEFAULT_PROFILE);
+  assert.equal(/supabase/i.test(serializedProfile), false, 'DEFAULT_PROFILE must not reference Supabase');
+  assert.equal(/cloudinary/i.test(serializedProfile), false, 'DEFAULT_PROFILE must not reference Cloudinary');
+
+  assert.ok(DEFAULT_PROFILE.coreTechStack.includes('Self-Hosted PostgreSQL + pgvector'));
+  assert.ok(DEFAULT_PROFILE.coreTechStack.includes('Hybrid RAG'));
+  assert.ok(DEFAULT_PROFILE.coreTechStack.includes('Vector Databases & Semantic Search (pgvector)'));
+  assert.ok(DEFAULT_PROFILE.coreTechStack.includes('Zernio Social API & Media Cloud'));
+  assert.ok(DEFAULT_PROFILE.coreTechStack.includes('3-Tier RBAC'));
   assert.ok(DEFAULT_PROFILE.coreTechStack.includes('SQLite Failover'));
   assert.ok(DEFAULT_PROFILE.coreTechStack.includes('Linux Ubuntu VPS DevOps'));
   assert.ok(
@@ -219,44 +268,54 @@ test('DEFAULT_PROFILE contains full 12-module GlennBot specs, Multilingual AI, t
     'BEng Industrial Engineering with 11+ years in Operations Leadership, Kaizen, CAPA, capacity forecasting, and supplier/Excel macro reporting at Epson Precision — now applying that systems-thinking discipline to modern AI, n8n, and Python FastAPI workflow automation.'
   );
   assert.equal(DEFAULT_PROFILE.engineeringBackground.includes('Process Automation Lead'), false);
+  assert.ok(DEFAULT_PROFILE.evaluationRubricNotes.includes('pgvector'));
+  assert.ok(DEFAULT_PROFILE.evaluationRubricNotes.includes('Hybrid RAG'));
   assert.ok(DEFAULT_PROFILE.evaluationRubricNotes.includes('self-hosting n8n'));
   assert.equal(DEFAULT_PROFILE.liveSystems.length, 5);
   assert.deepEqual(
     DEFAULT_PROFILE.liveSystems.map((s) => s.code),
     ['SYS-01', 'SYS-02', 'SYS-03', 'SYS-04', 'GlennBot']
   );
+  const sys01 = DEFAULT_PROFILE.liveSystems.find((s) => s.id === 'sys-01');
+  assert.ok(sys01?.summary.includes('Zernio Social API & Media Cloud'));
+  assert.ok(sys01?.stack.includes('Self-Hosted PostgreSQL'));
   const sys02 = DEFAULT_PROFILE.liveSystems.find((s) => s.id === 'sys-02');
   assert.ok(sys02?.summary.includes('multilingual/bilingual'));
   assert.ok(sys02?.summary.includes('Arabic'));
+  assert.ok(sys02?.summary.includes('pgvector'));
+  assert.ok(sys02?.summary.includes('Hybrid RAG'));
   const glennbot = DEFAULT_PROFILE.liveSystems.find((s) => s.id === 'glennbot');
   assert.ok(glennbot?.summary.includes('Create Post Studio'));
+  assert.ok(glennbot?.summary.includes('Zernio Social API'));
+  assert.ok(glennbot?.summary.includes('3-Tier RBAC'));
   assert.ok(glennbot?.summary.includes('gb_live_*'));
   assert.ok(glennbot?.proofImpact.includes('12 enterprise modules'));
 });
 
-test('resolveStoredProfile auto-upgrades v1/v2/v3 cached profiles to v4 truthful engineeringBackground + Multilingual AI + GlennBot specs while preserving custom edits', () => {
-  const legacyV3 = JSON.stringify({
+test('resolveStoredProfile auto-migrates stale Supabase/Cloudinary v4 profiles to v5 pgvector Hybrid RAG stack while preserving custom edits', () => {
+  const legacyV4WithSupabase = JSON.stringify({
     name: 'Glennard Tasico',
     targetRate: '$25/hr custom rate',
+    upworkStatus: '1 completed contract · Rising Talent',
     engineeringBackground:
       'BEng Industrial Engineering + 11+ years at Epson Precision (Operations Supervisor, Process Automation Lead)',
-    coreTechStack: 'Old stack without multilingual AI',
-    evaluationRubricNotes: 'Old rubric',
+    coreTechStack: 'Python FastAPI, PostgreSQL (Supabase), Cloudinary Media CDN',
+    evaluationRubricNotes: 'Old rubric without pgvector',
     liveSystems: [
       {
-        id: 'sys-02',
-        code: 'SYS-02',
-        name: '24/7 Omnichannel Inbox & AI Auto-Responder',
-        summary: 'Old SYS-02 summary without multilingual.',
-        stack: 'Old stack',
+        id: 'sys-01',
+        code: 'SYS-01',
+        name: 'AI Appointment Engine',
+        summary: 'Backed by Supabase.',
+        stack: 'PostgreSQL (Supabase)',
         proofImpact: 'Old impact',
       },
       {
         id: 'glennbot',
         code: 'GlennBot',
         name: 'Old GlennBot',
-        summary: 'Old short summary',
-        stack: 'Old stack',
+        summary: 'Uses Cloudinary and Supabase.',
+        stack: 'Supabase + Cloudinary',
         proofImpact: 'Old impact',
       },
       {
@@ -270,27 +329,31 @@ test('resolveStoredProfile auto-upgrades v1/v2/v3 cached profiles to v4 truthful
     ],
   });
 
-  const upgraded = resolveStoredProfile(null, legacyV3, DEFAULT_PROFILE);
+  const upgraded = resolveStoredProfile(null, legacyV4WithSupabase, DEFAULT_PROFILE);
   assert.equal(upgraded.targetRate, '$25/hr custom rate');
+  assert.equal(upgraded.upworkStatus, '1 completed contract · Rising Talent');
   assert.equal(upgraded.engineeringBackground, DEFAULT_PROFILE.engineeringBackground);
   assert.equal(upgraded.coreTechStack, DEFAULT_PROFILE.coreTechStack);
   assert.equal(upgraded.evaluationRubricNotes, DEFAULT_PROFILE.evaluationRubricNotes);
+  assert.equal(/supabase|cloudinary/i.test(JSON.stringify(upgraded)), false);
   assert.equal(upgraded.liveSystems.length, 6);
-  const sys02 = upgraded.liveSystems.find((s) => s.id === 'sys-02');
-  assert.ok(sys02?.summary.includes('multilingual/bilingual'));
-  const glennbot = upgraded.liveSystems.find((s) => s.id === 'glennbot');
-  assert.ok(glennbot?.summary.includes('Create Post Studio'));
   assert.ok(upgraded.liveSystems.some((s) => s.id === 'sys-custom-1'));
 
-  // When v4 is already saved, return v4 directly (including user edits to engineeringBackground)
-  const customV4 = JSON.stringify({
+  // Even if saved under the v5 key, stale Supabase/Cloudinary content triggers safe one-time refresh
+  const staleUnderV5 = resolveStoredProfile(legacyV4WithSupabase, null, DEFAULT_PROFILE);
+  assert.equal(staleUnderV5.targetRate, '$25/hr custom rate');
+  assert.equal(/supabase|cloudinary/i.test(JSON.stringify(staleUnderV5)), false);
+  assert.ok(staleUnderV5.coreTechStack.includes('pgvector'));
+
+  // Clean v5 profile with user edits is preserved verbatim
+  const customV5 = JSON.stringify({
     ...DEFAULT_PROFILE,
     targetRate: '$30/hr',
-    engineeringBackground: 'Custom edited v4 background',
+    engineeringBackground: 'Custom edited v5 background',
   });
-  const loadedV4 = resolveStoredProfile(customV4, legacyV3, DEFAULT_PROFILE);
-  assert.equal(loadedV4.targetRate, '$30/hr');
-  assert.equal(loadedV4.engineeringBackground, 'Custom edited v4 background');
+  const loadedV5 = resolveStoredProfile(customV5, legacyV4WithSupabase, DEFAULT_PROFILE);
+  assert.equal(loadedV5.targetRate, '$30/hr');
+  assert.equal(loadedV5.engineeringBackground, 'Custom edited v5 background');
 });
 
 test('pruneRankingForDeletedJobs removes deleted IDs, renumbers 1..N, and clears when empty', () => {
@@ -411,6 +474,8 @@ test('normalizeJobAnalysis normalizes toolFamiliarity & plainEnglishGuide and st
         clarifyingQuestions: ['Does Salon Iris have CSV export or SQL access?'],
       },
       tailoredProposal: 'Hi — I build production FastAPI + n8n automation pipelines.',
+      loomScript:
+        'Hook: Hi! I noticed you need HubSpot synced via n8n. Live Proof: Right here on screen is GlennBot running live webhooks on Hetzner with pgvector RAG. Next Step: Reply here on Upwork if you want a quick walkthrough.',
     },
     'gemini-2.5-pro'
   );
@@ -422,8 +487,9 @@ test('normalizeJobAnalysis normalizes toolFamiliarity & plainEnglishGuide and st
   assert.equal(full.toolFamiliarity?.steepOrRiskyUnknowns[0].tool, 'Salon Iris v13');
   assert.equal(full.plainEnglishGuide?.unfamiliarToolGlossary.length, 1);
   assert.equal(full.plainEnglishGuide?.preInterviewPrepChecklist.length, 2);
+  assert.ok(full.loomScript?.includes('Live Proof:'));
 
-  // Verify Excel export includes Familiarity Score and Unfamiliar Tools cleanly
+  // Verify Excel export includes Familiarity Score, Unfamiliar Tools, and Loom Script cleanly
   const wb = buildJobsWorkbook(
     [
       {
@@ -433,7 +499,7 @@ test('normalizeJobAnalysis normalizes toolFamiliarity & plainEnglishGuide and st
         url: 'https://www.upwork.com/jobs/~fam1',
         budget: '$600 Fixed',
         clientNotes: 'Payment Verified',
-        status: 'Analyzed',
+        status: 'Interviewing',
         createdAt: '2026-12-10T02:00:00.000Z',
         analysis: full,
       },
@@ -443,6 +509,8 @@ test('normalizeJobAnalysis normalizes toolFamiliarity & plainEnglishGuide and st
   const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(wb.Sheets['Job Analyses']);
   assert.equal(rows[0]['Familiarity Score'], 100);
   assert.equal(rows[0]['Unfamiliar Tools'], 'Risky: Salon Iris v13 | Easy: HubSpot');
+  assert.equal(rows[0]['Status'], 'Interviewing');
+  assert.ok(String(rows[0]['Loom Script']).includes('Hook:'));
 
   // Legacy payload without new optional fields must remain undefined without crashing
   const legacy = normalizeJobAnalysis(
@@ -467,6 +535,7 @@ test('normalizeJobAnalysis normalizes toolFamiliarity & plainEnglishGuide and st
   assert.equal(legacy.familiarityScore, undefined);
   assert.equal(legacy.toolFamiliarity, undefined);
   assert.equal(legacy.plainEnglishGuide, undefined);
+  assert.equal(legacy.loomScript, undefined);
 });
 
 test('normalizeJobUrlKey canonicalizes Upwork ~id tokens across slugs/query params and normalizes generic URLs', () => {

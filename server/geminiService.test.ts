@@ -37,6 +37,12 @@ test('buildAnalyzeJobSystemInstruction preserves Rules 1-5 and includes new 0-re
   assert.match(instruction, />=1,000 characters/);
   assert.match(instruction, /win probability \(82–92\)/);
   assert.match(instruction, /connectsROI \(85–95\)/);
+
+  // New Rule 9: 60-Second Loom Video Pitch Script Rule
+  assert.match(instruction, /9\. 60-SECOND LOOM VIDEO PITCH SCRIPT RULE:/);
+  assert.match(instruction, /90–120 words/);
+  assert.match(instruction, /Hook -> Live Portfolio Proof -> Next Step/);
+  assert.match(instruction, /return an empty string "" for loomScript/);
 });
 
 test('buildRankJobsSystemInstruction includes all 4 Head-to-Head 0-Review Calibration Rules', () => {

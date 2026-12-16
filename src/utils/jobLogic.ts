@@ -306,6 +306,9 @@ export function normalizeJobAnalysis(
     },
     tailoredProposal:
       typeof raw.tailoredProposal === 'string' ? raw.tailoredProposal.trim() : '',
+    ...(typeof raw.loomScript === 'string' && raw.loomScript.trim()
+      ? { loomScript: raw.loomScript.trim() }
+      : {}),
     analyzedAt: new Date().toISOString(),
     modelUsed,
   };
@@ -398,14 +401,32 @@ export function normalizePriorityRanking(
   };
 }
 
+export const SUBMITTED_FUNNEL_STATUSES: ReadonlySet<JobStatus> = new Set<JobStatus>([
+  'Applied',
+  'Viewed',
+  'Interviewing',
+  'Won',
+]);
+
+export function isSubmittedFunnelStatus(status: JobStatus): boolean {
+  return SUBMITTED_FUNNEL_STATUSES.has(status);
+}
+
 export function computeKpiStats(
   jobs: JobRow[],
   ranking: PriorityRankingResult | null
 ): KpiStats {
   const total = jobs.length;
-  const analyzed = jobs.filter((j) => Boolean(j.analysis)).length;
-  const applied = jobs.filter((j) => j.status === 'Applied').length;
-  const pending = jobs.filter((j) => j.status === 'Pending').length;
+  // Invariant: rows currently in Pending or Analyzing... are NEVER counted as analyzed
+  // even if they retain a cached prior analysis object before re-analysis.
+  const analyzed = jobs.filter(
+    (j) => Boolean(j.analysis) && j.status !== 'Pending' && j.status !== 'Analyzing...'
+  ).length;
+  const applied = jobs.filter((j) => isSubmittedFunnelStatus(j.status)).length;
+  const viewed = jobs.filter((j) => j.status === 'Viewed').length;
+  const interviewing = jobs.filter((j) => j.status === 'Interviewing').length;
+  const won = jobs.filter((j) => j.status === 'Won').length;
+  const pending = jobs.filter((j) => j.status === 'Pending' || j.status === 'Analyzing...').length;
 
   const jobMap = new Map(jobs.map((j) => [j.id, j]));
   const rankedP1Ids = new Set(
@@ -418,10 +439,19 @@ export function computeKpiStats(
   const p1MustApply =
     rankedP1Ids.size > 0
       ? rankedP1Ids.size
-      : jobs.filter((j) => j.analysis?.verdict === 'STRONG FIT — APPLY').length;
+      : jobs.filter(
+          (j) =>
+            j.analysis?.verdict === 'STRONG FIT — APPLY' &&
+            j.status !== 'Pending' &&
+            j.status !== 'Analyzing...'
+        ).length;
 
   const skipSaved = jobs.filter(
-    (j) => j.status === 'Skipped' || j.analysis?.verdict === 'SKIP — DO NOT APPLY'
+    (j) =>
+      j.status === 'Skipped' ||
+      (j.analysis?.verdict === 'SKIP — DO NOT APPLY' &&
+        j.status !== 'Pending' &&
+        j.status !== 'Analyzing...')
   ).length;
 
   return {
@@ -430,6 +460,9 @@ export function computeKpiStats(
     p1MustApply,
     skipSaved,
     applied,
+    viewed,
+    interviewing,
+    won,
     pending,
   };
 }
@@ -437,7 +470,7 @@ export function computeKpiStats(
 export function filterJobs(
   jobs: JobRow[],
   searchQuery: string,
-  statusFilter: 'All' | JobStatus | 'STRONG FIT' | 'SKIP'
+  statusFilter: 'All' | JobStatus | 'STRONG FIT' | 'SKIP' | 'APPLIED_FUNNEL'
 ): JobRow[] {
   const q = searchQuery.trim().toLowerCase();
   return jobs.filter((job) => {
@@ -445,6 +478,8 @@ export function filterJobs(
       if (job.analysis?.verdict !== 'STRONG FIT — APPLY') return false;
     } else if (statusFilter === 'SKIP') {
       if (job.analysis?.verdict !== 'SKIP — DO NOT APPLY' && job.status !== 'Skipped') return false;
+    } else if (statusFilter === 'APPLIED_FUNNEL') {
+      if (!isSubmittedFunnelStatus(job.status)) return false;
     } else if (statusFilter !== 'All') {
       if (job.status !== statusFilter) return false;
     }
@@ -465,11 +500,84 @@ export function generateJobId(): string {
   return `job-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
+function profileHasLegacyStack(profile: Partial<CandidateProfile>): boolean {
+  const stackText = typeof profile.coreTechStack === 'string' ? profile.coreTechStack : '';
+  const systemsText = Array.isArray(profile.liveSystems)
+    ? profile.liveSystems
+        .map((s) => `${s?.summary ?? ''} ${s?.stack ?? ''} ${s?.proofImpact ?? ''}`)
+        .join(' ')
+    : '';
+  const combined = `${stackText} ${systemsText}`;
+  const hasSupabase = /\bsupabase\b/i.test(combined);
+  const hasCloudinary = /\bcloudinary\b/i.test(combined);
+  const hasPgvector = /\bpgvector\b/i.test(stackText);
+  return hasSupabase || hasCloudinary || !hasPgvector;
+}
+
+function upgradeProfileFromDefaults(
+  prev: Partial<CandidateProfile>,
+  defaultProfile: CandidateProfile,
+  options?: { preserveEngineeringBackground?: boolean }
+): CandidateProfile {
+  const defaultSystemIds = new Set(defaultProfile.liveSystems.map((s) => s.id));
+  const customSystems = Array.isArray(prev.liveSystems)
+    ? prev.liveSystems.filter((s) => s && !defaultSystemIds.has(s.id))
+    : [];
+
+  const refreshedBuiltInIds = new Set(['sys-01', 'sys-02', 'glennbot']);
+  const mergedDefaultSystems = defaultProfile.liveSystems.map((defSys) => {
+    if (refreshedBuiltInIds.has(defSys.id)) {
+      return defSys;
+    }
+    const existing = Array.isArray(prev.liveSystems)
+      ? prev.liveSystems.find((s) => s.id === defSys.id)
+      : undefined;
+    return existing ?? defSys;
+  });
+
+  const keepBg =
+    Boolean(options?.preserveEngineeringBackground) &&
+    typeof prev.engineeringBackground === 'string' &&
+    prev.engineeringBackground.trim().length > 0 &&
+    !prev.engineeringBackground.includes('Process Automation Lead');
+
+  return {
+    ...defaultProfile,
+    name: typeof prev.name === 'string' && prev.name.trim() ? prev.name : defaultProfile.name,
+    headline:
+      typeof prev.headline === 'string' && prev.headline.trim()
+        ? prev.headline
+        : defaultProfile.headline,
+    targetRate:
+      typeof prev.targetRate === 'string' && prev.targetRate.trim()
+        ? prev.targetRate
+        : defaultProfile.targetRate,
+    upworkStatus:
+      typeof prev.upworkStatus === 'string' && prev.upworkStatus.trim()
+        ? prev.upworkStatus
+        : defaultProfile.upworkStatus,
+    engineeringBackground: keepBg
+      ? prev.engineeringBackground!
+      : defaultProfile.engineeringBackground,
+    portfolioUrl:
+      typeof prev.portfolioUrl === 'string' && prev.portfolioUrl.trim()
+        ? prev.portfolioUrl
+        : defaultProfile.portfolioUrl,
+    complianceRule:
+      typeof prev.complianceRule === 'string' && prev.complianceRule.trim()
+        ? prev.complianceRule
+        : defaultProfile.complianceRule,
+    coreTechStack: defaultProfile.coreTechStack,
+    evaluationRubricNotes: defaultProfile.evaluationRubricNotes,
+    liveSystems: [...mergedDefaultSystems, ...customSystems],
+  };
+}
+
 /**
- * Loads the current (v4) profile if present, or cleanly auto-upgrades a cached v3/v2/v1 profile
- * with the latest truthful engineeringBackground, Multilingual AI / SYS-02, and GlennBot Automations
- * specs while preserving custom user edits (e.g. targetRate, custom live systems) and leaving saved
- * Jobs/Rankings untouched.
+ * Loads the current (v5) profile if present, or cleanly auto-upgrades a cached v4/v3/v2/v1 profile
+ * (or any profile still containing legacy Supabase/Cloudinary references or lacking pgvector)
+ * with the live Hetzner + pgvector Hybrid RAG stack while preserving custom targetRate,
+ * upworkStatus, and user-added live systems without touching saved Jobs/Rankings.
  */
 export function resolveStoredProfile(
   currentRaw: string | null,
@@ -480,6 +588,11 @@ export function resolveStoredProfile(
     try {
       const parsed = JSON.parse(currentRaw) as CandidateProfile;
       if (parsed && typeof parsed.name === 'string' && Array.isArray(parsed.liveSystems)) {
+        if (profileHasLegacyStack(parsed)) {
+          return upgradeProfileFromDefaults(parsed, defaultProfile, {
+            preserveEngineeringBackground: true,
+          });
+        }
         return parsed;
       }
     } catch {
@@ -490,54 +603,9 @@ export function resolveStoredProfile(
   if (legacyRaw) {
     try {
       const prev = JSON.parse(legacyRaw) as Partial<CandidateProfile>;
-      const defaultSystemIds = new Set(defaultProfile.liveSystems.map((s) => s.id));
-      const customSystems = Array.isArray(prev.liveSystems)
-        ? prev.liveSystems.filter((s) => s && !defaultSystemIds.has(s.id))
-        : [];
-
-      const upgradedGlennBot = defaultProfile.liveSystems.find((s) => s.id === 'glennbot');
-      const upgradedSys02 = defaultProfile.liveSystems.find((s) => s.id === 'sys-02');
-      const mergedDefaultSystems = defaultProfile.liveSystems.map((defSys) => {
-        if (defSys.id === 'glennbot' && upgradedGlennBot) {
-          return upgradedGlennBot;
-        }
-        if (defSys.id === 'sys-02' && upgradedSys02) {
-          return upgradedSys02;
-        }
-        const existing = Array.isArray(prev.liveSystems)
-          ? prev.liveSystems.find((s) => s.id === defSys.id)
-          : undefined;
-        return existing ?? defSys;
+      return upgradeProfileFromDefaults(prev, defaultProfile, {
+        preserveEngineeringBackground: false,
       });
-
-      return {
-        ...defaultProfile,
-        name: typeof prev.name === 'string' && prev.name.trim() ? prev.name : defaultProfile.name,
-        headline:
-          typeof prev.headline === 'string' && prev.headline.trim()
-            ? prev.headline
-            : defaultProfile.headline,
-        targetRate:
-          typeof prev.targetRate === 'string' && prev.targetRate.trim()
-            ? prev.targetRate
-            : defaultProfile.targetRate,
-        upworkStatus:
-          typeof prev.upworkStatus === 'string' && prev.upworkStatus.trim()
-            ? prev.upworkStatus
-            : defaultProfile.upworkStatus,
-        engineeringBackground: defaultProfile.engineeringBackground,
-        portfolioUrl:
-          typeof prev.portfolioUrl === 'string' && prev.portfolioUrl.trim()
-            ? prev.portfolioUrl
-            : defaultProfile.portfolioUrl,
-        complianceRule:
-          typeof prev.complianceRule === 'string' && prev.complianceRule.trim()
-            ? prev.complianceRule
-            : defaultProfile.complianceRule,
-        coreTechStack: defaultProfile.coreTechStack,
-        evaluationRubricNotes: defaultProfile.evaluationRubricNotes,
-        liveSystems: [...mergedDefaultSystems, ...customSystems],
-      };
     } catch {
       return defaultProfile;
     }
@@ -619,9 +687,9 @@ function compareKeeperPriority(a: JobRow, b: JobRow): number {
   const bAnalyzed = b.analysis ? 1 : 0;
   if (aAnalyzed !== bAnalyzed) return bAnalyzed - aAnalyzed;
 
-  // 2. Applied rows beat non-Applied rows when analysis state ties
-  const aApplied = a.status === 'Applied' ? 1 : 0;
-  const bApplied = b.status === 'Applied' ? 1 : 0;
+  // 2. Submitted pipeline rows (Applied/Viewed/Interviewing/Won) beat non-submitted rows when analysis state ties
+  const aApplied = isSubmittedFunnelStatus(a.status) ? 1 : 0;
+  const bApplied = isSubmittedFunnelStatus(b.status) ? 1 : 0;
   if (aApplied !== bApplied) return bApplied - aApplied;
 
   // 3. Most recent analysis timestamp wins
