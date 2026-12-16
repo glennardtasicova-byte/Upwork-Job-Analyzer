@@ -83,6 +83,17 @@ export function DeepAnalysisDrawer({
     }
   }, [job?.id]);
 
+  useEffect(() => {
+    if (!job) return;
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      if (isEditingInput) return;
+      onClose();
+    }
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [job, isEditingInput, onClose]);
+
   if (!job) return null;
 
   const isAnalyzing = job.status === 'Analyzing...';

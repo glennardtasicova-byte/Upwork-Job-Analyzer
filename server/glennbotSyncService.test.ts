@@ -354,3 +354,121 @@ test('GlennBot 2-way sync round-trips new bid funnel statuses (Viewed, Interview
   assert.ok(parsed.jobs[1].analysis?.loomScript?.includes('pgvector RAG'));
 });
 
+test('parseGlennBotWorkbook never downgrades analyzed _SyncMeta rows to Pending when Sheet1 has blank or stale Pending status cells, and auto-heals completed analyses stuck in Pending', async () => {
+  const { computeKpiStats } = await import('../src/utils/jobLogic.ts');
+
+  const analyzedJob = makeRichJob('j-an', 'FastAPI + pgvector RAG Pipeline', 'https://www.upwork.com/jobs/~an1', 94);
+  const skipAnalyzedJob = makeRichJob('j-skip', 'Unrealistic $50 Enterprise ERP', 'https://www.upwork.com/jobs/~skip1', 15);
+  skipAnalyzedJob.analysis!.verdict = 'SKIP — DO NOT APPLY';
+  const interviewingJob: JobRow = {
+    ...makeRichJob('j-int', 'n8n WhatsApp Bot', 'https://www.upwork.com/jobs/~int1', 90),
+    status: 'Interviewing',
+  };
+  const funnelOverriddenJob: JobRow = {
+    ...makeRichJob('j-fun', 'PayPal Receipt Sync', 'https://www.upwork.com/jobs/~fun1', 88),
+    status: 'Analyzed',
+  };
+  // Simulate row previously corrupted by the old sync bug (completed analysis, but _SyncMeta status was saved as Pending)
+  const previouslyCorruptedJob: JobRow = {
+    ...makeRichJob('j-heal', 'Hetzner VPS n8n Setup', 'https://www.upwork.com/jobs/~heal1', 91),
+    status: 'Pending',
+  };
+  // Genuinely unanalyzed Pending job (must stay Pending)
+  const genuinelyPendingJob: JobRow = {
+    id: 'j-pend',
+    title: 'Brand New Unanalyzed Job',
+    description: 'Needs first Gemini audit.',
+    url: 'https://www.upwork.com/jobs/~pend1',
+    budget: '$400 Fixed',
+    clientNotes: 'Payment Verified',
+    status: 'Pending',
+    createdAt: '2026-12-16T07:00:00.000Z',
+  };
+
+  const syncMetaCells = encodeSyncMetaCells({
+    version: 1,
+    syncedAt: '2026-12-16T07:05:00.000Z',
+    jobs: [
+      analyzedJob,
+      skipAnalyzedJob,
+      interviewingJob,
+      funnelOverriddenJob,
+      previouslyCorruptedJob,
+      genuinelyPendingJob,
+    ],
+    ranking: null,
+  });
+
+  // Simulate Sheet1 with blank status cells, stale "Pending" cells, and one explicit funnel edit ("Applied")
+  const sheet1Cells: Record<string, string> = {
+    A1: 'Job Title',
+    B1: 'Job Description',
+    C1: 'Job URL',
+    D1: 'Budget',
+    E1: 'Client Notes',
+    F1: 'Status',
+    // Row 2: blank Status cell (previously defaulted to Pending and wiped Analyzed!)
+    A2: analyzedJob.title,
+    B2: analyzedJob.description,
+    C2: analyzedJob.url,
+    F2: '',
+    // Row 3: stale Pending cell on SKIP analyzed job
+    A3: skipAnalyzedJob.title,
+    B3: skipAnalyzedJob.description,
+    C3: skipAnalyzedJob.url,
+    F3: 'Pending',
+    // Row 4: stale Pending cell on Interviewing job
+    A4: interviewingJob.title,
+    B4: interviewingJob.description,
+    C4: interviewingJob.url,
+    F4: 'Pending',
+    // Row 5: explicit funnel status edited directly in Sheet1 -> must be honored!
+    A5: funnelOverriddenJob.title,
+    B5: funnelOverriddenJob.description,
+    C5: funnelOverriddenJob.url,
+    F5: 'Applied',
+    // Row 6: both Sheet1 and _SyncMeta stuck as Pending despite completed analysis -> must auto-heal to Analyzed!
+    A6: previouslyCorruptedJob.title,
+    B6: previouslyCorruptedJob.description,
+    C6: previouslyCorruptedJob.url,
+    F6: 'Pending',
+    // Row 7: genuinely unanalyzed Pending job -> must remain Pending!
+    A7: genuinelyPendingJob.title,
+    B7: genuinelyPendingJob.description,
+    C7: genuinelyPendingJob.url,
+    F7: '',
+  };
+
+  const workbook: GlennBotWorkbook = {
+    title: 'Jobs.xlsx',
+    sheet_summaries: [
+      { name: SHEET_JOBS, cells: sheet1Cells },
+      { name: SHEET_SYNC_META, cells: syncMetaCells },
+    ],
+  };
+
+  const parsed = parseGlennBotWorkbook(workbook);
+  assert.equal(parsed.jobs.length, 6);
+  assert.deepEqual(
+    parsed.jobs.map((j) => ({ id: j.id, status: j.status })),
+    [
+      { id: 'j-an', status: 'Analyzed' },
+      { id: 'j-skip', status: 'Analyzed' },
+      { id: 'j-int', status: 'Interviewing' },
+      { id: 'j-fun', status: 'Applied' },
+      { id: 'j-heal', status: 'Analyzed' },
+      { id: 'j-pend', status: 'Pending' },
+    ]
+  );
+
+  // Verify KPI stats & Generate Final Priority Ranking eligibility immediately after reload
+  const kpi = computeKpiStats(parsed.jobs, parsed.ranking);
+  assert.equal(kpi.total, 6);
+  assert.equal(kpi.analyzed, 5);
+  assert.equal(kpi.pending, 1);
+  assert.equal(kpi.skipSaved, 1);
+  assert.equal(kpi.applied, 2); // Interviewing + Applied
+  assert.equal(kpi.interviewing, 1);
+});
+
+

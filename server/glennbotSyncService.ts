@@ -342,19 +342,91 @@ export function decodeSyncMetaSheet(sheet: GlennBotSheetSummary): {
   }
 }
 
+const FUNNEL_STATUSES: ReadonlySet<JobStatus> = new Set<JobStatus>([
+  'Applied',
+  'Viewed',
+  'Interviewing',
+  'Won',
+  'Ghosted',
+  'Skipped',
+]);
+
+function parseExplicitStatus(raw: unknown): JobStatus | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const lower = raw.trim().toLowerCase();
+  if (!lower) return undefined;
+  if (lower === 'applied') return 'Applied';
+  if (lower === 'viewed') return 'Viewed';
+  if (lower === 'interviewing' || lower === 'interview') return 'Interviewing';
+  if (lower === 'won' || lower === 'hired') return 'Won';
+  if (lower === 'ghosted' || lower === 'no response') return 'Ghosted';
+  if (lower === 'skipped' || lower === 'skip') return 'Skipped';
+  if (lower === 'analyzed') return 'Analyzed';
+  if (lower === 'pending') return 'Pending';
+  return undefined;
+}
+
 function normalizeStatus(raw: unknown, hasAnalysis: boolean): JobStatus {
-  if (typeof raw === 'string') {
-    const lower = raw.trim().toLowerCase();
-    if (lower === 'applied') return 'Applied';
-    if (lower === 'viewed') return 'Viewed';
-    if (lower === 'interviewing' || lower === 'interview') return 'Interviewing';
-    if (lower === 'won' || lower === 'hired') return 'Won';
-    if (lower === 'ghosted' || lower === 'no response') return 'Ghosted';
-    if (lower === 'skipped' || lower === 'skip') return 'Skipped';
-    if (lower === 'analyzed') return 'Analyzed';
-    if (lower === 'pending') return 'Pending';
-  }
+  const parsed = parseExplicitStatus(raw);
+  if (parsed) return parsed;
   return hasAnalysis ? 'Analyzed' : 'Pending';
+}
+
+function hasCompletedAnalysis(analysis?: JobAnalysis): boolean {
+  return Boolean(analysis?.verdict) && Boolean(analysis?.analyzedAt);
+}
+
+function healMetaJobStatus(job: JobRow): JobRow {
+  if (
+    (job.status === 'Pending' || job.status === 'Analyzing...') &&
+    hasCompletedAnalysis(job.analysis)
+  ) {
+    return { ...job, status: 'Analyzed' };
+  }
+  return job;
+}
+
+interface ParsedPlainJobRow {
+  job: JobRow;
+  hasExplicitStatusCell: boolean;
+  explicitStatus?: JobStatus;
+}
+
+function resolveMergedJobStatus(
+  plainRow: ParsedPlainJobRow,
+  matchedMeta: JobRow,
+  mergedAnalysis?: JobAnalysis
+): JobStatus {
+  // 1. Honor explicit funnel statuses edited directly in Sheet1
+  if (
+    plainRow.hasExplicitStatusCell &&
+    plainRow.explicitStatus &&
+    FUNNEL_STATUSES.has(plainRow.explicitStatus)
+  ) {
+    return plainRow.explicitStatus;
+  }
+
+  // 2. Preserve existing funnel status or Analyzed status from lossless _SyncMeta
+  if (FUNNEL_STATUSES.has(matchedMeta.status) || matchedMeta.status === 'Analyzed') {
+    return matchedMeta.status;
+  }
+
+  // 3. Honor explicit Analyzed status from Sheet1
+  if (plainRow.hasExplicitStatusCell && plainRow.explicitStatus === 'Analyzed') {
+    return 'Analyzed';
+  }
+
+  // 4. Auto-heal rows that already have a completed analysis object but were stuck in Pending
+  //    from an earlier sync bug so users never re-burn Gemini API quota on reload.
+  if (hasCompletedAnalysis(mergedAnalysis)) {
+    return 'Analyzed';
+  }
+
+  // 5. Fallback for genuinely unanalyzed rows
+  if (plainRow.hasExplicitStatusCell && plainRow.explicitStatus) {
+    return plainRow.explicitStatus;
+  }
+  return matchedMeta.status || 'Pending';
 }
 
 function makeStableJobId(title: string, url: string, idx = 0): string {
@@ -425,7 +497,7 @@ function detectHeaderColumnMap(headerRow: string[]): ColumnMap | null {
   return map;
 }
 
-export function parsePlainJobsSheet(sheet: GlennBotSheetSummary): JobRow[] {
+function parsePlainJobsSheetWithMeta(sheet: GlennBotSheetSummary): ParsedPlainJobRow[] {
   const { matrix } = sheetSummaryToMatrix(sheet);
   if (matrix.length === 0) return [];
 
@@ -450,7 +522,7 @@ export function parsePlainJobsSheet(sheet: GlennBotSheetSummary): JobRow[] {
     familiarityScore: -1,
   };
 
-  const jobs: JobRow[] = [];
+  const rows: ParsedPlainJobRow[] = [];
 
   for (let r = startRow; r < matrix.length; r++) {
     const row = matrix[r];
@@ -505,20 +577,32 @@ export function parsePlainJobsSheet(sheet: GlennBotSheetSummary): JobRow[] {
       };
     }
 
-    jobs.push({
-      id: rowId,
-      title: finalTitle,
-      description,
-      url: safeUrl,
-      budget,
-      clientNotes,
-      status: normalizeStatus(read(cols.status), Boolean(analysis)),
-      createdAt: new Date().toISOString(),
-      analysis,
+    const rawStatusCell = read(cols.status);
+    const explicitStatus = parseExplicitStatus(rawStatusCell);
+    const hasExplicitStatusCell = rawStatusCell.length > 0 && explicitStatus !== undefined;
+
+    rows.push({
+      hasExplicitStatusCell,
+      explicitStatus,
+      job: {
+        id: rowId,
+        title: finalTitle,
+        description,
+        url: safeUrl,
+        budget,
+        clientNotes,
+        status: normalizeStatus(rawStatusCell, Boolean(analysis)),
+        createdAt: new Date().toISOString(),
+        analysis,
+      },
     });
   }
 
-  return jobs;
+  return rows;
+}
+
+export function parsePlainJobsSheet(sheet: GlennBotSheetSummary): JobRow[] {
+  return parsePlainJobsSheetWithMeta(sheet).map((entry) => entry.job);
 }
 
 function parsePriorityRankingSheet(
@@ -639,9 +723,9 @@ export function parseGlennBotWorkbook(workbook: GlennBotWorkbook): {
     candidatePlainSheets.push(firstDataSheet);
   }
 
-  const plainRows: JobRow[] = [];
+  const plainRows: ParsedPlainJobRow[] = [];
   for (const sheet of candidatePlainSheets) {
-    plainRows.push(...parsePlainJobsSheet(sheet));
+    plainRows.push(...parsePlainJobsSheetWithMeta(sheet));
   }
 
   // 3. Reconcile & merge deduplicated jobs
@@ -678,7 +762,8 @@ export function parseGlennBotWorkbook(workbook: GlennBotWorkbook): {
 
     if (plainRows.length > 0) {
       // Preserve order of Sheet1 so manual additions/edits in GlennBot reflect smoothly
-      for (const prow of plainRows) {
+      for (const plainEntry of plainRows) {
+        const prow = plainEntry.job;
         const pid = normalizeJobIdentity(prow);
         const matchedMeta =
           metaById.get(prow.id) ??
@@ -688,6 +773,7 @@ export function parseGlennBotWorkbook(workbook: GlennBotWorkbook): {
         if (matchedMeta) {
           if (usedMetaIds.has(matchedMeta.id)) continue;
           usedMetaIds.add(matchedMeta.id);
+          const mergedAnalysis = matchedMeta.analysis ?? prow.analysis;
           const merged: JobRow = {
             ...matchedMeta,
             title: prow.title || matchedMeta.title,
@@ -695,7 +781,8 @@ export function parseGlennBotWorkbook(workbook: GlennBotWorkbook): {
             url: prow.url || matchedMeta.url,
             budget: prow.budget || matchedMeta.budget,
             clientNotes: prow.clientNotes || matchedMeta.clientNotes,
-            status: prow.status || matchedMeta.status,
+            analysis: mergedAnalysis,
+            status: resolveMergedJobStatus(plainEntry, matchedMeta, mergedAnalysis),
           };
           registerSeen(merged);
           mergedJobs.push(merged);
@@ -711,17 +798,19 @@ export function parseGlennBotWorkbook(workbook: GlennBotWorkbook): {
       for (const mj of metaState.jobs) {
         if (usedMetaIds.has(mj.id)) continue;
         if (isAlreadySeen(mj)) continue;
-        registerSeen(mj);
-        mergedJobs.push(mj);
+        const healed = healMetaJobStatus(mj);
+        registerSeen(healed);
+        mergedJobs.push(healed);
       }
     } else {
-      mergedJobs = metaState.jobs;
+      mergedJobs = metaState.jobs.map(healMetaJobStatus);
     }
   } else {
     // No _SyncMeta yet — deduplicate plain rows from Sheet1 / Job Analyses
     const seenUrls = new Set<string>();
     const seenTitles = new Set<string>();
-    for (const prow of plainRows) {
+    for (const plainEntry of plainRows) {
+      const prow = plainEntry.job;
       const id = normalizeJobIdentity(prow);
       const dup = id.urlKey
         ? seenUrls.has(id.urlKey)
