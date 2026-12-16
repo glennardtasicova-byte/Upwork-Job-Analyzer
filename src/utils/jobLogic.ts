@@ -500,31 +500,36 @@ export function generateJobId(): string {
   return `job-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-function profileHasLegacyStack(profile: Partial<CandidateProfile>): boolean {
+function profileNeedsAutoMigration(profile: Partial<CandidateProfile>): boolean {
   const stackText = typeof profile.coreTechStack === 'string' ? profile.coreTechStack : '';
-  const systemsText = Array.isArray(profile.liveSystems)
-    ? profile.liveSystems
-        .map((s) => `${s?.summary ?? ''} ${s?.stack ?? ''} ${s?.proofImpact ?? ''}`)
-        .join(' ')
-    : '';
+  const systems = Array.isArray(profile.liveSystems) ? profile.liveSystems : [];
+  const systemsText = systems
+    .map((s) => `${s?.name ?? ''} ${s?.summary ?? ''} ${s?.stack ?? ''} ${s?.proofImpact ?? ''}`)
+    .join(' ');
   const combined = `${stackText} ${systemsText}`;
   const hasSupabase = /\bsupabase\b/i.test(combined);
   const hasCloudinary = /\bcloudinary\b/i.test(combined);
   const hasPgvector = /\bpgvector\b/i.test(stackText);
-  return hasSupabase || hasCloudinary || !hasPgvector;
+  const hasOld12ModuleGlennBot = systems.some(
+    (s) =>
+      s?.id === 'glennbot' &&
+      (/12-module/i.test(`${s.name} ${s.summary}`) || /12 enterprise modules/i.test(s.proofImpact))
+  );
+  const missingFitAi = !systems.some((s) => s?.id === 'upwork-fit-engine');
+  return hasSupabase || hasCloudinary || !hasPgvector || hasOld12ModuleGlennBot || missingFitAi;
 }
 
 function upgradeProfileFromDefaults(
   prev: Partial<CandidateProfile>,
   defaultProfile: CandidateProfile,
-  options?: { preserveEngineeringBackground?: boolean }
+  options?: { preserveEngineeringBackground?: boolean; preserveCustomStackAndRubric?: boolean }
 ): CandidateProfile {
   const defaultSystemIds = new Set(defaultProfile.liveSystems.map((s) => s.id));
   const customSystems = Array.isArray(prev.liveSystems)
     ? prev.liveSystems.filter((s) => s && !defaultSystemIds.has(s.id))
     : [];
 
-  const refreshedBuiltInIds = new Set(['sys-01', 'sys-02', 'glennbot']);
+  const refreshedBuiltInIds = new Set(['sys-01', 'sys-02', 'glennbot', 'upwork-fit-engine']);
   const mergedDefaultSystems = defaultProfile.liveSystems.map((defSys) => {
     if (refreshedBuiltInIds.has(defSys.id)) {
       return defSys;
@@ -540,6 +545,25 @@ function upgradeProfileFromDefaults(
     typeof prev.engineeringBackground === 'string' &&
     prev.engineeringBackground.trim().length > 0 &&
     !prev.engineeringBackground.includes('Process Automation Lead');
+
+  const hasLegacyStackStrings =
+    typeof prev.coreTechStack === 'string' &&
+    (/\bsupabase\b/i.test(prev.coreTechStack) ||
+      /\bcloudinary\b/i.test(prev.coreTechStack) ||
+      !/\bpgvector\b/i.test(prev.coreTechStack));
+
+  const keepStack =
+    Boolean(options?.preserveCustomStackAndRubric) &&
+    typeof prev.coreTechStack === 'string' &&
+    prev.coreTechStack.trim().length > 0 &&
+    !hasLegacyStackStrings &&
+    prev.coreTechStack.includes('React');
+
+  const keepRubric =
+    Boolean(options?.preserveCustomStackAndRubric) &&
+    typeof prev.evaluationRubricNotes === 'string' &&
+    prev.evaluationRubricNotes.trim().length > 0 &&
+    prev.evaluationRubricNotes.includes('FIT-AI');
 
   return {
     ...defaultProfile,
@@ -567,17 +591,39 @@ function upgradeProfileFromDefaults(
       typeof prev.complianceRule === 'string' && prev.complianceRule.trim()
         ? prev.complianceRule
         : defaultProfile.complianceRule,
-    coreTechStack: defaultProfile.coreTechStack,
-    evaluationRubricNotes: defaultProfile.evaluationRubricNotes,
+    coreTechStack: keepStack ? prev.coreTechStack! : defaultProfile.coreTechStack,
+    evaluationRubricNotes: keepRubric
+      ? prev.evaluationRubricNotes!
+      : defaultProfile.evaluationRubricNotes,
     liveSystems: [...mergedDefaultSystems, ...customSystems],
   };
 }
 
 /**
- * Loads the current (v5) profile if present, or cleanly auto-upgrades a cached v4/v3/v2/v1 profile
- * (or any profile still containing legacy Supabase/Cloudinary references or lacking pgvector)
- * with the live Hetzner + pgvector Hybrid RAG stack while preserving custom targetRate,
- * upworkStatus, and user-added live systems without touching saved Jobs/Rankings.
+ * Migrates any CandidateProfile object (from server ./data/profile.json or localStorage)
+ * if it still has legacy Supabase/Cloudinary references, lacks pgvector, uses 12-Module GlennBot,
+ * or is missing FIT-AI — while preserving custom targetRate, upworkStatus, and user-added systems.
+ */
+export function migrateProfileIfStale(
+  candidate: CandidateProfile,
+  defaultProfile: CandidateProfile
+): { profile: CandidateProfile; migrated: boolean } {
+  if (!profileNeedsAutoMigration(candidate)) {
+    return { profile: candidate, migrated: false };
+  }
+  return {
+    profile: upgradeProfileFromDefaults(candidate, defaultProfile, {
+      preserveEngineeringBackground: true,
+      preserveCustomStackAndRubric: false,
+    }),
+    migrated: true,
+  };
+}
+
+/**
+ * Loads the current (v6) profile if present, or cleanly auto-upgrades a cached v5/v4/v3/v2/v1 profile
+ * with the live Hetzner + pgvector Hybrid RAG + 13-Module GlennBot + FIT-AI proof inventory while
+ * preserving custom targetRate, upworkStatus, and user-added live systems without touching saved Jobs/Rankings.
  */
 export function resolveStoredProfile(
   currentRaw: string | null,
@@ -588,9 +634,10 @@ export function resolveStoredProfile(
     try {
       const parsed = JSON.parse(currentRaw) as CandidateProfile;
       if (parsed && typeof parsed.name === 'string' && Array.isArray(parsed.liveSystems)) {
-        if (profileHasLegacyStack(parsed)) {
+        if (profileNeedsAutoMigration(parsed)) {
           return upgradeProfileFromDefaults(parsed, defaultProfile, {
             preserveEngineeringBackground: true,
+            preserveCustomStackAndRubric: false,
           });
         }
         return parsed;
@@ -605,6 +652,7 @@ export function resolveStoredProfile(
       const prev = JSON.parse(legacyRaw) as Partial<CandidateProfile>;
       return upgradeProfileFromDefaults(prev, defaultProfile, {
         preserveEngineeringBackground: false,
+        preserveCustomStackAndRubric: false,
       });
     } catch {
       return defaultProfile;

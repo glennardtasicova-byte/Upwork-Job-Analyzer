@@ -29,6 +29,7 @@ import {
   findDuplicateJobByUrl,
   findDuplicateUrlGroups,
   generateJobId,
+  migrateProfileIfStale,
   planPendingBatchWithDuplicateGuard,
   pruneRankingForDeletedJobs,
   resolveStoredProfile,
@@ -40,9 +41,11 @@ import {
   fetchGlennBotJobs,
   fetchServerHealth,
   fetchServerModelConfig,
+  fetchServerProfile,
   logoutSession,
   requestJobAnalysis,
   requestPriorityRanking,
+  saveServerProfile,
   syncGlennBotJobs,
 } from './services/api';
 import {
@@ -58,7 +61,8 @@ const STORAGE_KEYS = {
   PROFILE_V2_LEGACY: 'upwork_fit_engine_profile_v2',
   PROFILE_V3_LEGACY: 'upwork_fit_engine_profile_v3',
   PROFILE_V4_LEGACY: 'upwork_fit_engine_profile_v4',
-  PROFILE: 'upwork_fit_engine_profile_v5',
+  PROFILE_V5_LEGACY: 'upwork_fit_engine_profile_v5',
+  PROFILE: 'upwork_fit_engine_profile_v6',
   RANKING: 'upwork_fit_engine_ranking_v1',
 };
 
@@ -100,7 +104,8 @@ export default function App() {
     try {
       return resolveStoredProfile(
         window.localStorage.getItem(STORAGE_KEYS.PROFILE),
-        window.localStorage.getItem(STORAGE_KEYS.PROFILE_V4_LEGACY) ??
+        window.localStorage.getItem(STORAGE_KEYS.PROFILE_V5_LEGACY) ??
+          window.localStorage.getItem(STORAGE_KEYS.PROFILE_V4_LEGACY) ??
           window.localStorage.getItem(STORAGE_KEYS.PROFILE_V3_LEGACY) ??
           window.localStorage.getItem(STORAGE_KEYS.PROFILE_V2_LEGACY) ??
           window.localStorage.getItem(STORAGE_KEYS.PROFILE_V1_LEGACY),
@@ -110,6 +115,7 @@ export default function App() {
       return DEFAULT_PROFILE;
     }
   });
+  const [profileLastSyncedAt, setProfileLastSyncedAt] = useState<string | null>(null);
   const [ranking, setRanking] = useState<PriorityRankingResult | null>(null);
   const [cloudStatus, setCloudStatus] = useState<CloudSyncStatus>('loading');
   const [cloudConnected, setCloudConnected] = useState<boolean>(false);
@@ -345,6 +351,37 @@ export default function App() {
     void loadWorkspaceFromGlennBot({ initial: true, silent: true });
 
     let cancelled = false;
+
+    // Hydrate cross-device profile from ./data/profile.json (with automatic stale-stack migration)
+    fetchServerProfile()
+      .then((res) => {
+        if (cancelled) return;
+        if (res.exists && res.profile) {
+          const { profile: hydrated, migrated } = migrateProfileIfStale(
+            res.profile,
+            DEFAULT_PROFILE
+          );
+          setProfile(hydrated);
+          setProfileLastSyncedAt(res.updatedAt);
+          if (migrated) {
+            void saveServerProfile(hydrated)
+              .then((saved) => {
+                if (!cancelled) setProfileLastSyncedAt(saved.updatedAt);
+              })
+              .catch(() => {
+                // Keep migrated profile in state/localStorage if background sync fails
+              });
+          }
+        }
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        if (err instanceof ApiRequestError && err.status === 401) {
+          setAuthRequired(true);
+          setAuthenticated(false);
+        }
+      });
+
     fetchServerHealth()
       .then((health) => {
         if (cancelled) return;
@@ -367,6 +404,32 @@ export default function App() {
       cancelled = true;
     };
   }, [authChecked, authRequired, authenticated]);
+
+  async function handleSaveProfile(updated: CandidateProfile) {
+    setProfile(updated);
+    try {
+      window.localStorage.setItem(STORAGE_KEYS.PROFILE, JSON.stringify(updated));
+    } catch {
+      // Ignore storage quota errors
+    }
+
+    try {
+      const saved = await saveServerProfile(updated);
+      setProfile(saved.profile);
+      setProfileLastSyncedAt(saved.updatedAt);
+      showNotice('Profile saved and synced to server.');
+      return { syncedToServer: true, updatedAt: saved.updatedAt };
+    } catch (err: unknown) {
+      if (err instanceof ApiRequestError && err.status === 401) {
+        setAuthRequired(true);
+        setAuthenticated(false);
+        return { syncedToServer: false, error: 'Session expired' };
+      }
+      const message =
+        err instanceof Error ? err.message : 'Unable to reach server storage.';
+      return { syncedToServer: false, error: message };
+    }
+  }
 
   async function handleLogout() {
     try {
@@ -951,7 +1014,12 @@ export default function App() {
         )}
 
         {activeTab === 'profile' && (
-          <ProfileRubricView profile={profile} onSaveProfile={setProfile} />
+          <ProfileRubricView
+            profile={profile}
+            modelConfig={modelConfig}
+            profileLastSyncedAt={profileLastSyncedAt}
+            onSaveProfile={handleSaveProfile}
+          />
         )}
       </main>
 

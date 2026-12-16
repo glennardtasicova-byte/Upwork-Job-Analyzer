@@ -9,6 +9,7 @@ import {
   filterJobs,
   findDuplicateJobByUrl,
   findDuplicateUrlGroups,
+  migrateProfileIfStale,
   normalizeJobAnalysis,
   normalizeJobUrlKey,
   normalizePriorityRanking,
@@ -23,6 +24,7 @@ import {
   DEFAULT_PROFILE,
   INITIAL_SEED_JOBS,
   INITIAL_SEED_RANKING,
+  UPWORK_STAGE_PRESETS,
 } from '../data/defaultProfile';
 
 test('sanitizeExternalUrl allows http/https and blocks javascript/data schemes', () => {
@@ -246,16 +248,25 @@ test('resolveThinkingForModel uses thinkingBudget for 2.5 and thinkingLevel for 
   assert.equal(g4.thinkingBudget, undefined);
 });
 
-test('DEFAULT_PROFILE reflects live Hetzner + pgvector Hybrid RAG stack with ZERO Supabase/Cloudinary references', () => {
+test('DEFAULT_PROFILE & INITIAL_SEED_JOBS reflect 13-Module GlennBot, FIT-AI 6th system, pgvector Hybrid RAG, and ZERO Supabase/Cloudinary references', () => {
   const serializedProfile = JSON.stringify(DEFAULT_PROFILE);
+  const serializedSeeds = JSON.stringify(INITIAL_SEED_JOBS);
   assert.equal(/supabase/i.test(serializedProfile), false, 'DEFAULT_PROFILE must not reference Supabase');
   assert.equal(/cloudinary/i.test(serializedProfile), false, 'DEFAULT_PROFILE must not reference Cloudinary');
+  assert.equal(/supabase/i.test(serializedSeeds), false, 'INITIAL_SEED_JOBS must not reference Supabase');
+  assert.equal(/cloudinary/i.test(serializedSeeds), false, 'INITIAL_SEED_JOBS must not reference Cloudinary');
+
+  assert.equal(UPWORK_STAGE_PRESETS.length, 3);
+  assert.equal(UPWORK_STAGE_PRESETS[0].label, 'Stage 1: 0 Reviews (First-Win Focus)');
+  assert.equal(UPWORK_STAGE_PRESETS[1].label, 'Stage 2: 1–3 Reviews (Momentum)');
+  assert.equal(UPWORK_STAGE_PRESETS[2].label, 'Stage 3: Rising Talent / Top Rated');
 
   assert.ok(DEFAULT_PROFILE.coreTechStack.includes('Self-Hosted PostgreSQL + pgvector'));
   assert.ok(DEFAULT_PROFILE.coreTechStack.includes('Hybrid RAG'));
   assert.ok(DEFAULT_PROFILE.coreTechStack.includes('Vector Databases & Semantic Search (pgvector)'));
   assert.ok(DEFAULT_PROFILE.coreTechStack.includes('Zernio Social API & Media Cloud'));
   assert.ok(DEFAULT_PROFILE.coreTechStack.includes('3-Tier RBAC'));
+  assert.ok(DEFAULT_PROFILE.coreTechStack.includes('React, TypeScript, Vite'));
   assert.ok(DEFAULT_PROFILE.coreTechStack.includes('SQLite Failover'));
   assert.ok(DEFAULT_PROFILE.coreTechStack.includes('Linux Ubuntu VPS DevOps'));
   assert.ok(
@@ -268,13 +279,15 @@ test('DEFAULT_PROFILE reflects live Hetzner + pgvector Hybrid RAG stack with ZER
     'BEng Industrial Engineering with 11+ years in Operations Leadership, Kaizen, CAPA, capacity forecasting, and supplier/Excel macro reporting at Epson Precision — now applying that systems-thinking discipline to modern AI, n8n, and Python FastAPI workflow automation.'
   );
   assert.equal(DEFAULT_PROFILE.engineeringBackground.includes('Process Automation Lead'), false);
+  assert.ok(DEFAULT_PROFILE.evaluationRubricNotes.includes('6 proven live systems'));
+  assert.ok(DEFAULT_PROFILE.evaluationRubricNotes.includes('FIT-AI'));
   assert.ok(DEFAULT_PROFILE.evaluationRubricNotes.includes('pgvector'));
   assert.ok(DEFAULT_PROFILE.evaluationRubricNotes.includes('Hybrid RAG'));
   assert.ok(DEFAULT_PROFILE.evaluationRubricNotes.includes('self-hosting n8n'));
-  assert.equal(DEFAULT_PROFILE.liveSystems.length, 5);
+  assert.equal(DEFAULT_PROFILE.liveSystems.length, 6);
   assert.deepEqual(
     DEFAULT_PROFILE.liveSystems.map((s) => s.code),
-    ['SYS-01', 'SYS-02', 'SYS-03', 'SYS-04', 'GlennBot']
+    ['SYS-01', 'SYS-02', 'SYS-03', 'SYS-04', 'GlennBot', 'FIT-AI']
   );
   const sys01 = DEFAULT_PROFILE.liveSystems.find((s) => s.id === 'sys-01');
   assert.ok(sys01?.summary.includes('Zernio Social API & Media Cloud'));
@@ -285,39 +298,39 @@ test('DEFAULT_PROFILE reflects live Hetzner + pgvector Hybrid RAG stack with ZER
   assert.ok(sys02?.summary.includes('pgvector'));
   assert.ok(sys02?.summary.includes('Hybrid RAG'));
   const glennbot = DEFAULT_PROFILE.liveSystems.find((s) => s.id === 'glennbot');
+  assert.ok(glennbot?.name.includes('13-Module'));
+  assert.ok(glennbot?.summary.includes('13-module'));
+  assert.ok(glennbot?.summary.includes('Admin-Only PostgreSQL Inspector'));
   assert.ok(glennbot?.summary.includes('Create Post Studio'));
   assert.ok(glennbot?.summary.includes('Zernio Social API'));
   assert.ok(glennbot?.summary.includes('3-Tier RBAC'));
   assert.ok(glennbot?.summary.includes('gb_live_*'));
-  assert.ok(glennbot?.proofImpact.includes('12 enterprise modules'));
+  assert.ok(glennbot?.proofImpact.includes('13 enterprise modules'));
+  const fitAi = DEFAULT_PROFILE.liveSystems.find((s) => s.id === 'upwork-fit-engine');
+  assert.equal(fitAi?.code, 'FIT-AI');
+  assert.ok(fitAi?.name.includes('Upwork Fit Engine'));
+  assert.ok(fitAi?.stack.includes('HMAC-SHA256 Passcode Auth Gate'));
+  assert.ok(fitAi?.proofImpact.includes('Gemini structured-output engineering'));
 });
 
-test('resolveStoredProfile auto-migrates stale Supabase/Cloudinary v4 profiles to v5 pgvector Hybrid RAG stack while preserving custom edits', () => {
-  const legacyV4WithSupabase = JSON.stringify({
-    name: 'Glennard Tasico',
-    targetRate: '$25/hr custom rate',
-    upworkStatus: '1 completed contract · Rising Talent',
-    engineeringBackground:
-      'BEng Industrial Engineering + 11+ years at Epson Precision (Operations Supervisor, Process Automation Lead)',
-    coreTechStack: 'Python FastAPI, PostgreSQL (Supabase), Cloudinary Media CDN',
-    evaluationRubricNotes: 'Old rubric without pgvector',
+test('resolveStoredProfile and migrateProfileIfStale auto-migrate v5 12-Module/legacy profiles to v6 (13-Module GlennBot + FIT-AI) while preserving custom edits', () => {
+  const legacyV5 = JSON.stringify({
+    ...DEFAULT_PROFILE,
+    targetRate: '$29/hr custom rate',
+    upworkStatus: '2 verified 5-star reviews · Momentum stage',
     liveSystems: [
-      {
-        id: 'sys-01',
-        code: 'SYS-01',
-        name: 'AI Appointment Engine',
-        summary: 'Backed by Supabase.',
-        stack: 'PostgreSQL (Supabase)',
-        proofImpact: 'Old impact',
-      },
-      {
-        id: 'glennbot',
-        code: 'GlennBot',
-        name: 'Old GlennBot',
-        summary: 'Uses Cloudinary and Supabase.',
-        stack: 'Supabase + Cloudinary',
-        proofImpact: 'Old impact',
-      },
+      ...DEFAULT_PROFILE.liveSystems
+        .filter((s) => s.id !== 'upwork-fit-engine')
+        .map((s) =>
+          s.id === 'glennbot'
+            ? {
+                ...s,
+                name: 'GlennBot Automations — 12-Module Full-Stack Automation SaaS',
+                summary: 'Production 12-module full-stack automation SaaS.',
+                proofImpact: 'Complete self-hosted SaaS proof covering 12 enterprise modules',
+              }
+            : s
+        ),
       {
         id: 'sys-custom-1',
         code: 'SYS-05',
@@ -329,31 +342,32 @@ test('resolveStoredProfile auto-migrates stale Supabase/Cloudinary v4 profiles t
     ],
   });
 
-  const upgraded = resolveStoredProfile(null, legacyV4WithSupabase, DEFAULT_PROFILE);
-  assert.equal(upgraded.targetRate, '$25/hr custom rate');
-  assert.equal(upgraded.upworkStatus, '1 completed contract · Rising Talent');
-  assert.equal(upgraded.engineeringBackground, DEFAULT_PROFILE.engineeringBackground);
-  assert.equal(upgraded.coreTechStack, DEFAULT_PROFILE.coreTechStack);
-  assert.equal(upgraded.evaluationRubricNotes, DEFAULT_PROFILE.evaluationRubricNotes);
-  assert.equal(/supabase|cloudinary/i.test(JSON.stringify(upgraded)), false);
-  assert.equal(upgraded.liveSystems.length, 6);
+  const upgraded = resolveStoredProfile(null, legacyV5, DEFAULT_PROFILE);
+  assert.equal(upgraded.targetRate, '$29/hr custom rate');
+  assert.equal(upgraded.upworkStatus, '2 verified 5-star reviews · Momentum stage');
+  assert.equal(upgraded.liveSystems.length, 7);
+  assert.ok(upgraded.liveSystems.some((s) => s.id === 'upwork-fit-engine' && s.code === 'FIT-AI'));
+  assert.ok(upgraded.liveSystems.find((s) => s.id === 'glennbot')?.name.includes('13-Module'));
   assert.ok(upgraded.liveSystems.some((s) => s.id === 'sys-custom-1'));
 
-  // Even if saved under the v5 key, stale Supabase/Cloudinary content triggers safe one-time refresh
-  const staleUnderV5 = resolveStoredProfile(legacyV4WithSupabase, null, DEFAULT_PROFILE);
-  assert.equal(staleUnderV5.targetRate, '$25/hr custom rate');
-  assert.equal(/supabase|cloudinary/i.test(JSON.stringify(staleUnderV5)), false);
-  assert.ok(staleUnderV5.coreTechStack.includes('pgvector'));
+  // migrateProfileIfStale detects stale server profile and upgrades it cleanly
+  const serverMig = migrateProfileIfStale(JSON.parse(legacyV5), DEFAULT_PROFILE);
+  assert.equal(serverMig.migrated, true);
+  assert.equal(serverMig.profile.targetRate, '$29/hr custom rate');
+  assert.equal(serverMig.profile.upworkStatus, '2 verified 5-star reviews · Momentum stage');
+  assert.ok(serverMig.profile.liveSystems.some((s) => s.id === 'upwork-fit-engine'));
 
-  // Clean v5 profile with user edits is preserved verbatim
-  const customV5 = JSON.stringify({
+  // Clean v6 profile with user edits is preserved verbatim without triggering migration
+  const customV6 = {
     ...DEFAULT_PROFILE,
-    targetRate: '$30/hr',
-    engineeringBackground: 'Custom edited v5 background',
-  });
-  const loadedV5 = resolveStoredProfile(customV5, legacyV4WithSupabase, DEFAULT_PROFILE);
-  assert.equal(loadedV5.targetRate, '$30/hr');
-  assert.equal(loadedV5.engineeringBackground, 'Custom edited v5 background');
+    targetRate: '$35/hr',
+    engineeringBackground: 'Custom edited v6 background',
+  };
+  const noMig = migrateProfileIfStale(customV6, DEFAULT_PROFILE);
+  assert.equal(noMig.migrated, false);
+  const loadedV6 = resolveStoredProfile(JSON.stringify(customV6), legacyV5, DEFAULT_PROFILE);
+  assert.equal(loadedV6.targetRate, '$35/hr');
+  assert.equal(loadedV6.engineeringBackground, 'Custom edited v6 background');
 });
 
 test('pruneRankingForDeletedJobs removes deleted IDs, renumbers 1..N, and clears when empty', () => {

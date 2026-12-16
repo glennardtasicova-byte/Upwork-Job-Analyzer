@@ -92,6 +92,62 @@ export async function fetchServerHealth(): Promise<ServerHealthResponse> {
   return (await response.json()) as ServerHealthResponse;
 }
 
+export async function fetchServerProfile(): Promise<{
+  exists: boolean;
+  profile: CandidateProfile | null;
+  updatedAt: string | null;
+}> {
+  const response = await fetch('/api/profile');
+  if (response.status === 401) {
+    throw new ApiRequestError('Authentication required.', 401);
+  }
+  if (!response.ok) {
+    throw new ApiRequestError(`Failed to load server profile (${response.status})`, response.status);
+  }
+  const data = (await response.json()) as {
+    exists?: boolean;
+    profile?: CandidateProfile | null;
+    updatedAt?: string | null;
+  };
+  return {
+    exists: Boolean(data.exists && data.profile),
+    profile: data.profile ?? null,
+    updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : null,
+  };
+}
+
+export async function saveServerProfile(profile: CandidateProfile): Promise<{
+  ok: true;
+  profile: CandidateProfile;
+  updatedAt: string;
+}> {
+  const response = await fetch('/api/profile', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ profile }),
+  });
+  if (response.status === 401) {
+    throw new ApiRequestError('Authentication required.', 401);
+  }
+  const data = (await response.json().catch(() => ({}))) as {
+    ok?: boolean;
+    profile?: CandidateProfile;
+    updatedAt?: string;
+    error?: string;
+  };
+  if (!response.ok || !data.ok || !data.profile) {
+    throw new ApiRequestError(
+      data.error || `Failed to save profile to server (${response.status})`,
+      response.status
+    );
+  }
+  return {
+    ok: true,
+    profile: data.profile,
+    updatedAt: data.updatedAt ?? new Date().toISOString(),
+  };
+}
+
 export async function testBackupApiKey(params: {
   apiKey?: string;
   useEnvPrimary?: boolean;

@@ -1,20 +1,55 @@
 import type { CandidateProfile, JobRow, PriorityRankingResult } from '../types/jobs';
 
+export interface UpworkStagePreset {
+  id: 'stage-1' | 'stage-2' | 'stage-3';
+  label: string;
+  shortLabel: string;
+  upworkStatus: string;
+  targetRate: string;
+}
+
+export const UPWORK_STAGE_PRESETS: readonly UpworkStagePreset[] = [
+  {
+    id: 'stage-1',
+    label: 'Stage 1: 0 Reviews (First-Win Focus)',
+    shortLabel: 'Stage 1: 0 Reviews',
+    upworkStatus:
+      'New/upgraded Upwork profile (0 completed Upwork contracts yet — prioritize high win-probability jobs where live interactive proof beats legacy Upwork reviews)',
+    targetRate: '$20/hr (flexible for strong fixed-price builds or first 2–3 Upwork reviews)',
+  },
+  {
+    id: 'stage-2',
+    label: 'Stage 2: 1–3 Reviews (Momentum)',
+    shortLabel: 'Stage 2: 1–3 Reviews',
+    upworkStatus:
+      'Early momentum Upwork profile (1–3 verified 5-star Upwork reviews — convert live interactive proof + initial platform feedback into higher-leverage $500–$2,500 fixed builds and ongoing hourly retainers)',
+    targetRate: '$28–$35/hr (or $500–$2,500 fixed-price automation & AI web app builds)',
+  },
+  {
+    id: 'stage-3',
+    label: 'Stage 3: Rising Talent / Top Rated',
+    shortLabel: 'Stage 3: Rising Talent / Top Rated',
+    upworkStatus:
+      'Established Rising Talent / Top Rated Upwork specialist (strong JSS & proven live portfolio — selectively target high-ROI production AI systems, custom React/FastAPI dashboards, and retainer engagements while skipping low-margin commodity tasks)',
+    targetRate: '$40–$55/hr (or $1,500+ fixed-price production systems & retainers)',
+  },
+] as const;
+
 export const DEFAULT_PROFILE: CandidateProfile = {
   name: 'Glennard Tasico',
-  headline: 'AI & n8n Automation Engineer | Python FastAPI, APIs & Custom Dashboards',
+  headline: 'AI & n8n Automation Engineer | Python FastAPI, React, APIs & Custom Dashboards',
   targetRate: '$20/hr (flexible for strong fixed-price builds or first 2–3 Upwork reviews)',
   upworkStatus:
     'New/upgraded Upwork profile (0 completed Upwork contracts yet — prioritize high win-probability jobs where live interactive proof beats legacy Upwork reviews)',
   engineeringBackground:
     'BEng Industrial Engineering with 11+ years in Operations Leadership, Kaizen, CAPA, capacity forecasting, and supplier/Excel macro reporting at Epson Precision — now applying that systems-thinking discipline to modern AI, n8n, and Python FastAPI workflow automation.',
   coreTechStack:
-    'Python, FastAPI, SQLAlchemy, Self-Hosted PostgreSQL + pgvector (HNSW Semantic Search), Hybrid RAG (pgvector cosine embeddings + keyword scoring, zero-hallucination knowledge grounding), Vector Databases & Semantic Search (pgvector), SQLite Failover, JavaScript (ES6+), HTML5, Tailwind CSS, Jinja2, Node.js, Express, n8n (Self-Hosted & Webhook Orchestration), Google Gemini API (single server-side GEMINI_API_KEY with automatic fast model failover), Multilingual / Bilingual AI Auto-Detection (English, Arabic, Spanish, French, Tagalog, etc.), REST APIs (/api/v1), Webhooks, APScheduler, ThreadPoolExecutor & Atomic Deduplication Locks, 3-Tier RBAC (Master Admin + Admin PostgreSQL Inspector, Tenant-Isolated Users, Client Sandbox), Scoped API Keys (X-API-Key / Bearer), Google Drive API v3, openpyxl (2-Way Excel Engine with =SUM/=VLOOKUP/=XLOOKUP/=FILTER), Composio OAuth (Gmail, Google Calendar/Meet, MS Outlook/Teams, Zoom, Google Contacts), IMAP/SMTP, PayPal REST API v2, Zernio Social API & Media Cloud (FB, IG, TikTok, YouTube), Live WhatsApp Business Cloud, Facebook Messenger, Instagram DM, TikTok, Telegram, TextBee SMS, Chunked Media Uploads, Linux Ubuntu VPS DevOps (Hetzner, systemd, Caddy, Nginx, SSL/HTTPS)',
+    'Python, FastAPI, SQLAlchemy, Self-Hosted PostgreSQL + pgvector (HNSW Semantic Search), Hybrid RAG (pgvector cosine embeddings + keyword scoring, zero-hallucination knowledge grounding), Vector Databases & Semantic Search (pgvector), SQLite Failover, React, TypeScript, Vite, JavaScript (ES6+), HTML5, Tailwind CSS, Jinja2, Node.js, Express, n8n (Self-Hosted & Webhook Orchestration), Google Gemini API (single server-side GEMINI_API_KEY with automatic fast model failover & structured JSON outputs), Multilingual / Bilingual AI Auto-Detection (English, Arabic, Spanish, French, Tagalog, etc.), REST APIs (/api/v1), Webhooks, APScheduler, ThreadPoolExecutor & Atomic Deduplication Locks, 3-Tier RBAC (Master Admin + Admin PostgreSQL Inspector, Tenant-Isolated Users, Client Sandbox), HMAC-SHA256 Passcode Auth Gate, Scoped API Keys (X-API-Key / Bearer), Google Drive API v3, openpyxl (2-Way Excel Engine with =SUM/=VLOOKUP/=XLOOKUP/=FILTER), Composio OAuth (Gmail, Google Calendar/Meet, MS Outlook/Teams, Zoom, Google Contacts), IMAP/SMTP, PayPal REST API v2, Zernio Social API & Media Cloud (FB, IG, TikTok, YouTube), Live WhatsApp Business Cloud, Facebook Messenger, Instagram DM, TikTok, Telegram, TextBee SMS, Chunked Media Uploads, Linux Ubuntu VPS DevOps (Hetzner, systemd, Caddy, Nginx, SSL/HTTPS)',
   portfolioUrl: 'https://glennard-tasico.2.29.196.54.sslip.io/upwork#interactive-widgets',
   complianceRule:
     'STRICT Upwork compliance: NEVER include personal email, phone number, WhatsApp, Telegram, or any off-platform contact details in any generated proposal. Always direct clients to message via Upwork and inspect the Upwork-safe live portfolio link.',
   evaluationRubricNotes:
-    'Be brutally honest and protective of Connects. Penalize vague scopes, unrealistic $50 fixed-price budgets for enterprise builds, 50+ proposal auctions where 0 Upwork history loses by default, or heavy front-end React Native / iOS / Shopify Liquid tasks outside my core Python/FastAPI/n8n/Excel/AI automation strength. Reward jobs where my 5 live interactive widgets directly prove production capability. CRITICAL STACK RULE: RAG, Hybrid RAG, Vector DB / pgvector, Semantic Search, Embeddings, and Knowledge-Base AI Chatbot jobs are ALREADY MASTERED (knownTools) from my live Self-Hosted PostgreSQL + pgvector HNSW Hybrid RAG production stack — NEVER flag RAG, pgvector, vector databases, semantic search, or embeddings as unfamiliar "New Tools". Also reward jobs involving self-hosting n8n or Python/Node apps on Linux VPS (Hetzner/DigitalOcean/AWS with Caddy/Nginx/systemd), calendar & meeting booking automations (Google Meet, Outlook/Teams, Zoom), Live WhatsApp Business Cloud / Messenger / IG DM / Telegram / SMS chatbots, Excel/Google Sheets formula & 2-way sync pipelines, internal admin dashboards with 3-Tier RBAC/scoped API keys, cross-platform social analytics/publishing, or webhook deduplication & reliability fixes—I have proven production builds for all of these inside GlennBot Automations.',
+    'Be brutally honest and protective of Connects. Penalize vague scopes, unrealistic $50 fixed-price budgets for enterprise builds, 50+ proposal auctions where 0 Upwork history loses by default, or heavy native iOS/Android / Shopify Liquid tasks outside my core Python/FastAPI/React/Node/n8n/Excel/AI automation strength. Reward jobs where my 6 proven live systems (SYS-01..SYS-04, 13-module GlennBot Automations, and FIT-AI Upwork Fit Engine) directly prove production capability. CRITICAL STACK RULE: RAG, Hybrid RAG, Vector DB / pgvector, Semantic Search, Embeddings, and Knowledge-Base AI Chatbot jobs are ALREADY MASTERED (knownTools) from my live Self-Hosted PostgreSQL + pgvector HNSW Hybrid RAG production stack — NEVER flag RAG, pgvector, vector databases, semantic search, or embeddings as unfamiliar "New Tools". Also strongly reward React/TypeScript + Node.js/Express AI dashboards, structured-output LLM workbenches, and internal web tools (proven directly by FIT-AI), self-hosting n8n or Python/Node apps on Linux VPS (Hetzner/DigitalOcean/AWS with Caddy/Nginx/systemd), calendar & meeting booking automations (Google Meet, Outlook/Teams, Zoom), Live WhatsApp Business Cloud / Messenger / IG DM / Telegram / SMS chatbots, Excel/Google Sheets formula & 2-way sync pipelines, internal admin dashboards with 3-Tier RBAC/scoped API keys/Admin PostgreSQL Inspector, cross-platform social analytics/publishing, or webhook deduplication & reliability fixes.',
   liveSystems: [
     {
       id: 'sys-01',
@@ -58,13 +93,24 @@ export const DEFAULT_PROFILE: CandidateProfile = {
     {
       id: 'glennbot',
       code: 'GlennBot',
-      name: 'GlennBot Automations — 12-Module Full-Stack Automation SaaS',
+      name: 'GlennBot Automations — 13-Module Full-Stack Automation SaaS',
       summary:
-        'Production 12-module full-stack automation SaaS unifying Create Post Studio (chunked multi-platform video uploads via Zernio Social API & Media Cloud + AI captions), Unified Content + Appointments Calendar (Google Calendar/Meet, Outlook/Teams, Zoom), Self-Hosted PostgreSQL + pgvector Publishing Queue & Hybrid RAG Knowledge Base (HNSW cosine embeddings + keyword scoring for zero-hallucination grounding), Omnichannel Comments Hub, Direct Messages Inbox (Live WhatsApp Business Cloud, Facebook Messenger, Instagram DM, TikTok, Telegram, TextBee SMS with Meta 24h/7-day human handoff), Single-Inbox Isolated Client Email Command Center (Gmail OAuth + IMAP/SMTP), Contacts & Lead CRM (Apollo CSV + Google Contacts), Cross-Platform Social Analytics, Google Drive API Files Vault (Python file_id lookups), Built-in 2-Way Excel Spreadsheet Editor (formulas =SUM/=VLOOKUP/=XLOOKUP/=FILTER + multi-sheet .xlsx sync), Visual Read-Only n8n Workflow Canvas & JSON Exporter, and Real-Time Python Runtime Logs—engineered with 3-Tier RBAC (Master Admin + Admin PostgreSQL Inspector, Tenant-Isolated Users, Client Sandbox), scoped gb_live_* Internal REST APIs (/api/v1), Google Gemini API (single server-side GEMINI_API_KEY with automatic fast model failover), ThreadPoolExecutor worker pools, atomic webhook deduplication locks, PostgreSQL-to-SQLite failover, and zero-secret server-side proxies deployed 24/7 on Hetzner Ubuntu VPS.',
+        'Production 13-module full-stack automation SaaS unifying Create Post Studio (chunked multi-platform video uploads via Zernio Social API & Media Cloud + AI captions), Unified Content + Appointments Calendar (Google Calendar/Meet, Outlook/Teams, Zoom), Self-Hosted PostgreSQL + pgvector Publishing Queue & Hybrid RAG Knowledge Base (HNSW cosine embeddings + keyword scoring for zero-hallucination grounding), Omnichannel Comments Hub, Direct Messages Inbox (Live WhatsApp Business Cloud, Facebook Messenger, Instagram DM, TikTok, Telegram, TextBee SMS with Meta 24h/7-day human handoff), Single-Inbox Isolated Client Email Command Center (Gmail OAuth + IMAP/SMTP), Contacts & Lead CRM (Apollo CSV + Google Contacts), Cross-Platform Social Analytics, Google Drive API Files Vault (Python file_id lookups), Built-in 2-Way Excel Spreadsheet Editor (formulas =SUM/=VLOOKUP/=XLOOKUP/=FILTER + multi-sheet .xlsx sync), Visual Read-Only n8n Workflow Canvas & JSON Exporter, Real-Time Python Runtime Logs, and the Admin-Only PostgreSQL Inspector module—engineered with 3-Tier RBAC (Master Admin + Admin PostgreSQL Inspector, Tenant-Isolated Users, Client Sandbox), scoped gb_live_* Internal REST APIs (/api/v1), Google Gemini API (single server-side GEMINI_API_KEY with automatic fast model failover), ThreadPoolExecutor worker pools, atomic webhook deduplication locks, PostgreSQL-to-SQLite failover, and zero-secret server-side proxies deployed 24/7 on Hetzner Ubuntu VPS.',
       stack:
-        'Python, FastAPI, Self-Hosted PostgreSQL + pgvector (HNSW Semantic Search), Hybrid RAG, SQLite Failover, JavaScript, Tailwind CSS, n8n, Google Gemini API (automatic fast model failover), Composio OAuth (Gmail/Calendar/Meet/Outlook/Teams/Zoom), IMAP/SMTP, Google Drive API v3, openpyxl, Zernio Social API & Media Cloud, Live WhatsApp Business Cloud, Messenger, IG DM, TikTok, Telegram, TextBee SMS, 3-Tier RBAC, Scoped API Keys, Hetzner Ubuntu VPS (systemd/Caddy/Nginx)',
+        'Python, FastAPI, Self-Hosted PostgreSQL + pgvector (HNSW Semantic Search), Hybrid RAG, SQLite Failover, JavaScript, Tailwind CSS, n8n, Google Gemini API (automatic fast model failover), Composio OAuth (Gmail/Calendar/Meet/Outlook/Teams/Zoom), IMAP/SMTP, Google Drive API v3, openpyxl, Zernio Social API & Media Cloud, Live WhatsApp Business Cloud, Messenger, IG DM, TikTok, Telegram, TextBee SMS, 3-Tier RBAC, Admin PostgreSQL Inspector, Scoped API Keys, Hetzner Ubuntu VPS (systemd/Caddy/Nginx)',
       proofImpact:
-        'Complete self-hosted SaaS proof covering 12 enterprise modules, Hybrid RAG pgvector knowledge grounding, 3-Tier RBAC, zero duplicate webhook runs, full Linux VPS DevOps deployment, and live internal REST APIs for n8n/Make/Zapier',
+        'Complete self-hosted SaaS proof covering 13 enterprise modules (including Admin PostgreSQL Inspector), Hybrid RAG pgvector knowledge grounding, 3-Tier RBAC, zero duplicate webhook runs, full Linux VPS DevOps deployment, and live internal REST APIs for n8n/Make/Zapier',
+    },
+    {
+      id: 'upwork-fit-engine',
+      code: 'FIT-AI',
+      name: 'Upwork Fit Engine — AI Job Audit, Priority Ranker & Proposal Workbench',
+      summary:
+        'Full-stack React + TypeScript + Node.js/Express AI decision workbench that audits job postings with structured Google Gemini API outputs, runs head-to-head Connects ROI priority ranking, detects duplicate URLs, fails over automatically across a multi-key Gemini pool, protects private workspace access via an HMAC-SHA256 HttpOnly passcode auth gate, and keeps Jobs.xlsx synchronized 2-way via GlennBot Internal REST API.',
+      stack:
+        'React, TypeScript, Vite, Tailwind CSS, Node.js, Express, Google Gemini API, HMAC-SHA256 Passcode Auth Gate, 2-Way Excel Cloud Sync via REST API, Hetzner VPS',
+      proofImpact:
+        'Live AI decision workbench proving full-stack React + Node/Express + Gemini structured-output engineering',
     },
   ],
 };
@@ -92,7 +138,7 @@ export const INITIAL_SEED_JOBS: JobRow[] = [
       executiveSummary:
         'This posting is a near 1:1 blueprint of your live SYS-02 architecture and GlennBot 2-Way Excel Editor. Because only 5–10 proposals are submitted and the job went live 35 minutes ago, linking directly to your working interactive omnichannel responder will neutralize your 0-contract Upwork history immediately. Budget is realistic for a clean V1 build and positions you for a fast, high-impact first 5-star review.',
       matchedProof: [
-        'SYS-02 (24/7 Omnichannel Inbox & AI Auto-Responder) already implements n8n + Supabase FIFO queue + Gemini AI + 2-Way Google Drive Excel (Script.xlsx / Conversations.xlsx) across FB, IG, and Gmail.',
+        'SYS-02 (24/7 Omnichannel Inbox & Hybrid RAG AI Auto-Responder) already implements n8n + Self-Hosted PostgreSQL + pgvector FIFO queue + Gemini AI + 2-Way Google Drive Excel (Script.xlsx / Conversations.xlsx) across FB, IG, and Gmail.',
         'GlennBot Automations provides the exact pause/resume toggle, real-time log viewer, and built-in 2-Way Excel editor they listed as a bonus.',
         '11+ years Epson operational discipline translates directly to queue reliability, retry handling, and zero dropped messages.',
       ],
@@ -104,7 +150,7 @@ export const INITIAL_SEED_JOBS: JobRow[] = [
         'No major client red flags (Payment Verified, $14k history, 4.9★). Confirm during discovery whether the $650 fixed budget covers Meta App Review assistance or only webhook integration.',
       ],
       implementationBlueprint: [
-        '1. Stand up webhook ingestion endpoints (n8n + FastAPI) for IG, FB Messenger, and Gmail OAuth, pushing payloads into a Supabase PostgreSQL FIFO queue to prevent race conditions.',
+        '1. Stand up webhook ingestion endpoints (n8n + FastAPI) for IG, FB Messenger, and Gmail OAuth, pushing payloads into a Self-Hosted PostgreSQL + pgvector FIFO queue to prevent race conditions.',
         '2. Build a scheduled/triggered worker reading Script.xlsx via Google Drive API + openpyxl (cached with checksum) and querying Gemini API with strict brand guardrails.',
         '3. Dispatch replies back to the originating channel and append structured transcripts + lead tags to Conversations.xlsx.',
         '4. Expose a compact FastAPI + Tailwind control panel with master pause/resume toggle, per-thread human handoff, and live execution logs.',
@@ -119,7 +165,7 @@ export const INITIAL_SEED_JOBS: JobRow[] = [
         ],
       },
       tailoredProposal:
-        'Hi — your workflow matches a production system I already built and run live.\n\nSpecifically, my SYS-02 Omnichannel Inbox uses n8n, a Supabase PostgreSQL FIFO queue, Gemini AI, and a 2-way Google Drive Excel engine (reading Script.xlsx and writing back to Conversations.xlsx) across Instagram, Facebook, and Gmail. The FIFO queue prevents dropped messages or Excel overwrite conflicts when volume spikes, and my GlennBot dashboard already includes a pause/resume switch and real-time logs.\n\nYou can test the live interactive widgets right here: https://glennard-tasico.2.29.196.54.sslip.io/upwork#interactive-widgets\n\nFor your build, I would structure two clean milestones: (1) FIFO queue + Gemini guardrails + 2-way Google Drive Excel sync, and (2) IG/FB/Gmail channel routing + pause/resume log panel. I spent 11+ years leading process automation in manufacturing operations, so I build workflows with error retries and audit trails—not fragile prototypes.\n\nQuick question: do you already have Meta webhook permissions active for your IG/FB pages, or would you like me to guide that setup first? Happy to walk through the architecture here on Upwork.',
+        'Hi — your workflow matches a production system I already built and run live.\n\nSpecifically, my SYS-02 Omnichannel Inbox uses n8n, a Self-Hosted PostgreSQL + pgvector FIFO queue, Gemini AI, and a 2-way Google Drive Excel engine (reading Script.xlsx and writing back to Conversations.xlsx) across Instagram, Facebook, and Gmail. The FIFO queue prevents dropped messages or Excel overwrite conflicts when volume spikes, and my GlennBot dashboard already includes a pause/resume switch and real-time logs.\n\nYou can test the live interactive widgets right here: https://glennard-tasico.2.29.196.54.sslip.io/upwork#interactive-widgets\n\nFor your build, I would structure two clean milestones: (1) FIFO queue + Gemini guardrails + 2-way Google Drive Excel sync, and (2) IG/FB/Gmail channel routing + pause/resume log panel. I spent 11+ years in industrial engineering and operations leadership at Epson Precision, so I build workflows with error retries and audit trails—not fragile prototypes.\n\nQuick question: do you already have Meta webhook permissions active for your IG/FB pages, or would you like me to guide that setup first? Happy to walk through the architecture here on Upwork.',
       analyzedAt: '2026-12-09T07:22:00.000Z',
       modelUsed: 'gemini-2.5-pro',
     },

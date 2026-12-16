@@ -28,14 +28,23 @@ import {
   type AuthGateConfig,
 } from './server/authGate.ts';
 
+import {
+  readServerProfile,
+  validateAndSanitizeProfilePayload,
+  writeServerProfile,
+} from './server/profileStore.ts';
+
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 export function createApiApp(options?: {
   getAuthConfig?: () => AuthGateConfig;
+  profileFilePath?: string;
 }): express.Express {
   const app = express();
   const getAuthConfig = options?.getAuthConfig ?? (() => resolveAuthGateConfig(process.env));
+  const profileFilePath =
+    options?.profileFilePath ?? path.resolve(process.cwd(), 'data', 'profile.json');
 
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '2mb' }));
@@ -140,6 +149,43 @@ export function createApiApp(options?: {
   // Exposes non-secret active Gemini model resolved strictly from .env
   app.get('/api/config', (_req, res) => {
     res.json(getActiveModelConfig());
+  });
+
+  // Protected server-side CandidateProfile persistence for cross-device sync (./data/profile.json)
+  app.get('/api/profile', (_req, res) => {
+    const stored = readServerProfile(profileFilePath);
+    res.json({
+      exists: stored.exists,
+      profile: stored.profile,
+      updatedAt: stored.updatedAt ?? null,
+    });
+  });
+
+  app.put('/api/profile', (req, res) => {
+    const rawBody =
+      req.body && typeof req.body === 'object' && 'profile' in req.body
+        ? (req.body as { profile?: unknown }).profile
+        : req.body;
+
+    const validated = validateAndSanitizeProfilePayload(rawBody);
+    if (!validated.ok) {
+      res.status(400).json({ ok: false, error: validated.error });
+      return;
+    }
+
+    try {
+      const { updatedAt } = writeServerProfile(profileFilePath, validated.profile);
+      res.json({
+        ok: true,
+        profile: validated.profile,
+        updatedAt,
+      });
+    } catch {
+      res.status(500).json({
+        ok: false,
+        error: 'Failed to persist profile to server storage.',
+      });
+    }
   });
 
   // Lightweight single-key diagnostic ping against active GEMINI_MODEL from .env (never logs keys)
