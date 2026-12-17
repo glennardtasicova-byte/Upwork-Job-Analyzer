@@ -44,12 +44,12 @@ export function PasscodeGate({ onUnlocked }: PasscodeGateProps) {
             <Lock className="w-3 h-3 text-emerald-400" aria-hidden="true" />
             <span>Protected Workspace</span>
           </div>
-          <h1 className="text-xl font-semibold tracking-tight text-slate-100">
-            Upwork Fit Engine
+          <h1 className="text-lg font-semibold tracking-tight text-slate-100">
+            BidFit Engine — Private Job Fit Workbench
           </h1>
           <p className="text-xs text-slate-400 leading-relaxed">
-            Enter your server passcode to unlock Jobs.xlsx cloud sync, AI audits, and priority
-            ranking.
+            Enter your workspace passcode to unlock private Jobs.xlsx cloud sync, AI fit audits,
+            and priority ranking.
           </p>
         </div>
 
@@ -119,6 +119,13 @@ export function PasscodeGate({ onUnlocked }: PasscodeGateProps) {
             Sessions stay signed in securely for 14 days via an HttpOnly server cookie.
           </p>
         </form>
+
+        <footer className="px-6 py-3 border-t border-slate-800/70 bg-[#0B1019]/70">
+          <p className="text-[11px] text-slate-500 text-center leading-relaxed">
+            Private personal productivity workspace — not affiliated with any third-party
+            marketplace.
+          </p>
+        </footer>
       </div>
     </div>
   );
