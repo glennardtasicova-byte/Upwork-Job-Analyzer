@@ -274,11 +274,25 @@ test('DEFAULT_PROFILE & INITIAL_SEED_JOBS reflect 13-Module GlennBot, FIT-AI 6th
       'Multilingual / Bilingual AI Auto-Detection (English, Arabic, Spanish, French, Tagalog, etc.)'
     )
   );
-  assert.equal(
-    DEFAULT_PROFILE.engineeringBackground,
-    'BEng Industrial Engineering with 11+ years in Operations Leadership, Kaizen, CAPA, capacity forecasting, and supplier/Excel macro reporting at Epson Precision — now applying that systems-thinking discipline to modern AI, n8n, and Python FastAPI workflow automation.'
+  assert.ok(
+    DEFAULT_PROFILE.engineeringBackground.includes(
+      '11+ years in manufacturing operations at Epson Precision'
+    )
+  );
+  assert.ok(
+    DEFAULT_PROFILE.engineeringBackground.includes('work instructions/SOPs in process-flow format')
+  );
+  assert.ok(DEFAULT_PROFILE.engineeringBackground.includes('Excel VBA macro efficiency tools'));
+  assert.ok(
+    DEFAULT_PROFILE.engineeringBackground.includes(
+      'AI-assisted full-stack systems & automation engineering'
+    )
   );
   assert.equal(DEFAULT_PROFILE.engineeringBackground.includes('Process Automation Lead'), false);
+  assert.equal(/11\+ years in process automation/i.test(DEFAULT_PROFILE.engineeringBackground), false);
+  assert.ok(DEFAULT_PROFILE.evaluationRubricNotes.includes('Greenfield builds'));
+  assert.ok(DEFAULT_PROFILE.evaluationRubricNotes.includes('legacy codebases'));
+  assert.ok(DEFAULT_PROFILE.evaluationRubricNotes.includes('whiteboard/live-coding'));
   assert.ok(DEFAULT_PROFILE.evaluationRubricNotes.includes('6 proven live systems'));
   assert.ok(DEFAULT_PROFILE.evaluationRubricNotes.includes('FIT-AI'));
   assert.ok(DEFAULT_PROFILE.evaluationRubricNotes.includes('pgvector'));
@@ -313,7 +327,7 @@ test('DEFAULT_PROFILE & INITIAL_SEED_JOBS reflect 13-Module GlennBot, FIT-AI 6th
   assert.ok(fitAi?.proofImpact.includes('Gemini structured-output engineering'));
 });
 
-test('resolveStoredProfile and migrateProfileIfStale auto-migrate v5 12-Module/legacy profiles to v6 (13-Module GlennBot + FIT-AI) while preserving custom edits', () => {
+test('resolveStoredProfile and migrateProfileIfStale auto-migrate v5/v6 profiles to v7 (Industrial Engineering + Greenfield/Legacy rubric) while preserving custom edits', () => {
   const legacyV5 = JSON.stringify({
     ...DEFAULT_PROFILE,
     targetRate: '$29/hr custom rate',
@@ -342,32 +356,54 @@ test('resolveStoredProfile and migrateProfileIfStale auto-migrate v5 12-Module/l
     ],
   });
 
-  const upgraded = resolveStoredProfile(null, legacyV5, DEFAULT_PROFILE);
-  assert.equal(upgraded.targetRate, '$29/hr custom rate');
-  assert.equal(upgraded.upworkStatus, '2 verified 5-star reviews · Momentum stage');
-  assert.equal(upgraded.liveSystems.length, 7);
-  assert.ok(upgraded.liveSystems.some((s) => s.id === 'upwork-fit-engine' && s.code === 'FIT-AI'));
-  assert.ok(upgraded.liveSystems.find((s) => s.id === 'glennbot')?.name.includes('13-Module'));
-  assert.ok(upgraded.liveSystems.some((s) => s.id === 'sys-custom-1'));
+  const upgradedFromV5 = resolveStoredProfile(null, legacyV5, DEFAULT_PROFILE);
+  assert.equal(upgradedFromV5.targetRate, '$29/hr custom rate');
+  assert.equal(upgradedFromV5.upworkStatus, '2 verified 5-star reviews · Momentum stage');
+  assert.equal(upgradedFromV5.liveSystems.length, 7);
+  assert.ok(upgradedFromV5.liveSystems.some((s) => s.id === 'upwork-fit-engine' && s.code === 'FIT-AI'));
+  assert.ok(upgradedFromV5.liveSystems.find((s) => s.id === 'glennbot')?.name.includes('13-Module'));
+  assert.ok(upgradedFromV5.liveSystems.some((s) => s.id === 'sys-custom-1'));
+  assert.ok(upgradedFromV5.evaluationRubricNotes.includes('Greenfield builds'));
 
-  // migrateProfileIfStale detects stale server profile and upgrades it cleanly
-  const serverMig = migrateProfileIfStale(JSON.parse(legacyV5), DEFAULT_PROFILE);
-  assert.equal(serverMig.migrated, true);
-  assert.equal(serverMig.profile.targetRate, '$29/hr custom rate');
-  assert.equal(serverMig.profile.upworkStatus, '2 verified 5-star reviews · Momentum stage');
-  assert.ok(serverMig.profile.liveSystems.some((s) => s.id === 'upwork-fit-engine'));
+  // v6 saved profile (already has 13-Module GlennBot + FIT-AI + pgvector, but old v6 background & rubric)
+  const legacyV6Obj = {
+    ...DEFAULT_PROFILE,
+    targetRate: '$32/hr custom v6 rate',
+    upworkStatus: '3 verified 5-star reviews · Custom stage',
+    engineeringBackground:
+      'BEng Industrial Engineering with 11+ years in Operations Leadership, Kaizen, CAPA, capacity forecasting, and supplier/Excel macro reporting at Epson Precision — now applying that systems-thinking discipline to modern AI, n8n, and Python FastAPI workflow automation.',
+    evaluationRubricNotes:
+      'Be brutally honest and protective of Connects. Reward jobs where my 6 proven live systems (SYS-01..SYS-04, 13-module GlennBot Automations, and FIT-AI Upwork Fit Engine) directly prove production capability.',
+  };
 
-  // Clean v6 profile with user edits is preserved verbatim without triggering migration
-  const customV6 = {
+  // migrateProfileIfStale upgrades v6 server profile to v7 while preserving custom targetRate & upworkStatus
+  const v6ServerMig = migrateProfileIfStale(legacyV6Obj, DEFAULT_PROFILE);
+  assert.equal(v6ServerMig.migrated, true);
+  assert.equal(v6ServerMig.profile.targetRate, '$32/hr custom v6 rate');
+  assert.equal(v6ServerMig.profile.upworkStatus, '3 verified 5-star reviews · Custom stage');
+  assert.ok(
+    v6ServerMig.profile.engineeringBackground.includes('work instructions/SOPs in process-flow format')
+  );
+  assert.ok(v6ServerMig.profile.evaluationRubricNotes.includes('Greenfield builds'));
+  assert.ok(v6ServerMig.profile.evaluationRubricNotes.includes('legacy codebases'));
+
+  // resolveStoredProfile upgrades cached localStorage v6 -> v7 without clobbering targetRate/upworkStatus
+  const v6LocalMig = resolveStoredProfile(null, JSON.stringify(legacyV6Obj), DEFAULT_PROFILE);
+  assert.equal(v6LocalMig.targetRate, '$32/hr custom v6 rate');
+  assert.equal(v6LocalMig.upworkStatus, '3 verified 5-star reviews · Custom stage');
+  assert.ok(v6LocalMig.evaluationRubricNotes.includes('Greenfield builds'));
+
+  // Clean v7 profile with user edits is preserved verbatim without triggering migration
+  const customV7 = {
     ...DEFAULT_PROFILE,
     targetRate: '$35/hr',
-    engineeringBackground: 'Custom edited v6 background',
+    engineeringBackground: 'Custom edited v7 background',
   };
-  const noMig = migrateProfileIfStale(customV6, DEFAULT_PROFILE);
+  const noMig = migrateProfileIfStale(customV7, DEFAULT_PROFILE);
   assert.equal(noMig.migrated, false);
-  const loadedV6 = resolveStoredProfile(JSON.stringify(customV6), legacyV5, DEFAULT_PROFILE);
-  assert.equal(loadedV6.targetRate, '$35/hr');
-  assert.equal(loadedV6.engineeringBackground, 'Custom edited v6 background');
+  const loadedV7 = resolveStoredProfile(JSON.stringify(customV7), legacyV5, DEFAULT_PROFILE);
+  assert.equal(loadedV7.targetRate, '$35/hr');
+  assert.equal(loadedV7.engineeringBackground, 'Custom edited v7 background');
 });
 
 test('pruneRankingForDeletedJobs removes deleted IDs, renumbers 1..N, and clears when empty', () => {

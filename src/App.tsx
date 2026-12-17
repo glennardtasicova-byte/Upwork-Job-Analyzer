@@ -62,7 +62,8 @@ const STORAGE_KEYS = {
   PROFILE_V3_LEGACY: 'upwork_fit_engine_profile_v3',
   PROFILE_V4_LEGACY: 'upwork_fit_engine_profile_v4',
   PROFILE_V5_LEGACY: 'upwork_fit_engine_profile_v5',
-  PROFILE: 'upwork_fit_engine_profile_v6',
+  PROFILE_V6_LEGACY: 'upwork_fit_engine_profile_v6',
+  PROFILE: 'upwork_fit_engine_profile_v7',
   RANKING: 'upwork_fit_engine_ranking_v1',
 };
 
@@ -104,7 +105,8 @@ export default function App() {
     try {
       return resolveStoredProfile(
         window.localStorage.getItem(STORAGE_KEYS.PROFILE),
-        window.localStorage.getItem(STORAGE_KEYS.PROFILE_V5_LEGACY) ??
+        window.localStorage.getItem(STORAGE_KEYS.PROFILE_V6_LEGACY) ??
+          window.localStorage.getItem(STORAGE_KEYS.PROFILE_V5_LEGACY) ??
           window.localStorage.getItem(STORAGE_KEYS.PROFILE_V4_LEGACY) ??
           window.localStorage.getItem(STORAGE_KEYS.PROFILE_V3_LEGACY) ??
           window.localStorage.getItem(STORAGE_KEYS.PROFILE_V2_LEGACY) ??

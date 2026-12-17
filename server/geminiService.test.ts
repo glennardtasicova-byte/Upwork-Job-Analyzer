@@ -4,6 +4,7 @@ import {
   buildAnalyzeJobSystemInstruction,
   buildRankJobDigest,
   buildRankJobsSystemInstruction,
+  buildRankingSystemInstruction,
 } from './geminiService.ts';
 import { DEFAULT_PROFILE } from '../src/data/defaultProfile.ts';
 import type { JobRow } from '../src/types/jobs.ts';
@@ -45,8 +46,39 @@ test('buildAnalyzeJobSystemInstruction preserves Rules 1-5 and includes new 0-re
   assert.match(instruction, /return an empty string "" for loomScript/);
 });
 
-test('buildRankJobsSystemInstruction includes all 4 Head-to-Head 0-Review Calibration Rules', () => {
-  const instruction = buildRankJobsSystemInstruction(DEFAULT_PROFILE);
+test('buildAnalyzeJobSystemInstruction enforces Rules A-D (Greenfield/Legacy, Prototype vs Lowball, IE Multiplier, Delivery Confidence)', () => {
+  const instruction = buildAnalyzeJobSystemInstruction(DEFAULT_PROFILE);
+
+  // Rule A: Greenfield Build vs. Legacy Codebase Audit Rule
+  assert.match(instruction, /RULE A — GREENFIELD BUILD vs\. LEGACY CODEBASE AUDIT RULE:/);
+  assert.match(instruction, /Legacy Codebase Audit & High-Competition Risk/);
+  assert.match(instruction, /Cap subScores\.winProbability <= 50 and overallScore <= 76/);
+  assert.match(instruction, /max verdict: "BORDERLINE — CONSIDER", max priority tier: P2 or P3, NEVER recommend boosting Connects/);
+
+  // Rule B: Focused Small Prototype vs. Vague Lowball Kitchen-Sink Trap
+  assert.match(instruction, /RULE B — FOCUSED SMALL PROTOTYPE vs\. VAGUE LOWBALL KITCHEN-SINK TRAP:/);
+  assert.match(instruction, /Focused Small Projects \(\$50–\$300\)/);
+  assert.match(instruction, /Lowball Placeholder Budget \/ Unbounded Kitchen-Sink Scope/);
+  assert.match(instruction, /Cap subScores\.connectsROI <= 30 and overallScore <= 55 -> issue "SKIP — DO NOT APPLY"/);
+
+  // Rule C: Industrial Engineering & Operations Process Multiplier
+  assert.match(instruction, /RULE C — INDUSTRIAL ENGINEERING & OPERATIONS PROCESS MULTIPLIER:/);
+  assert.match(instruction, /boost subScores\.winProbability \(\+5 to \+10\)/);
+  assert.match(instruction, /Key Leverage Point/);
+  assert.match(instruction, /11-year Epson Industrial Engineering/);
+
+  // Rule D: Delivery Confidence Reality Check (For AI-Assisted Builders)
+  assert.match(instruction, /RULE D — DELIVERY CONFIDENCE REALITY CHECK \(FOR AI-ASSISTED BUILDERS\):/);
+  assert.match(instruction, /deliver 100% of Phase 1 cleanly/);
+  assert.match(instruction, /Standard Connects \(Zero Boost\)/);
+  assert.match(instruction, /\$1,000\+/);
+  assert.match(instruction, />=85%/);
+  assert.match(instruction, /Never suggest boosting on legacy codebase audits or vague posts/);
+});
+
+test('buildRankJobsSystemInstruction and buildRankingSystemInstruction include all Head-to-Head Calibration Rules and Rules A-D', () => {
+  assert.equal(buildRankingSystemInstruction, buildRankJobsSystemInstruction);
+  const instruction = buildRankingSystemInstruction(DEFAULT_PROFILE);
 
   assert.match(instruction, /TOOL FAMILIARITY & CONNECTS BOOSTING RULES FOR RANKING:/);
   assert.match(instruction, /0-REVIEW FIRST-WIN PRIORITY:/);
@@ -56,6 +88,25 @@ test('buildRankJobsSystemInstruction includes all 4 Head-to-Head 0-Review Calibr
   assert.match(instruction, /"P1 — APPLY FIRST \(Must Bid\)"/);
   assert.match(instruction, /"P2 — STRONG BACKUP"/);
   assert.match(instruction, /"P3 — OPTIONAL \(Only if Extra Connects\)"/);
+
+  // Rules A-D in ranking instruction
+  assert.match(instruction, /RULE A — GREENFIELD BUILD vs\. LEGACY CODEBASE AUDIT RULE:/);
+  assert.match(instruction, /Legacy Codebase Audit & High-Competition Risk/);
+  assert.match(instruction, /NEVER recommend boosting Connects/);
+
+  assert.match(instruction, /RULE B — FOCUSED SMALL PROTOTYPE vs\. VAGUE LOWBALL KITCHEN-SINK TRAP:/);
+  assert.match(instruction, /Lowball Placeholder Budget \/ Unbounded Kitchen-Sink Scope/);
+  assert.match(instruction, /"DO NOT APPLY \(Save Connects\)"/);
+
+  assert.match(instruction, /RULE C — INDUSTRIAL ENGINEERING & OPERATIONS PROCESS MULTIPLIER:/);
+  assert.match(instruction, /keyLeveragePoint/);
+  assert.match(instruction, /11-year Epson Industrial Engineering/);
+
+  assert.match(instruction, /RULE D — DELIVERY CONFIDENCE REALITY CHECK \(FOR AI-ASSISTED BUILDERS\):/);
+  assert.match(instruction, /deliver 100% of Phase 1 cleanly/);
+  assert.match(instruction, /Standard Connects \(Zero Boost\)/);
+  assert.match(instruction, />=85%/);
+  assert.match(instruction, /Never suggest boosting on legacy codebase audits or vague posts/);
 });
 
 test('buildRankJobDigest includes Description Length, Easy/Steep tool counts, and 350-char normalized Description Excerpt', () => {

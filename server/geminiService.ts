@@ -218,8 +218,8 @@ CRITICAL SCORING & HONESTY RULES (NON-NEGOTIABLE):
    - If verdict is "SKIP — DO NOT APPLY", still provide a brief advisory note in tailoredProposal explaining why Connects should be saved (or a short conditional pivot only if budget/scope changes).
 4. REALISTIC CONNECTS BOOSTING RULE:
    - Do NOT default to recommending heavy Connects boosting on every P1 job.
-   - Recommend standard Connects (no boost) when proposals are low (<10) or budget is modest.
-   - Only suggest boosting on high-value ($1,000+ or strong ongoing retainer) jobs where familiarityScore is also high (>=75) and competition warrants visibility.
+   - Default to Standard Connects (Zero Boost) on 0-review accounts, especially when proposals are low (<10) or budget is modest.
+   - Only suggest boosting on extraordinary greenfield matches with high value ($1,000+ or strong ongoing retainer), clear specs, AND high familiarity (>=85%) where competition warrants visibility. Never suggest boosting on legacy codebase audits or vague posts.
 5. PLAIN-ENGLISH / TAGLISH JOB TRANSLATOR & 30-MIN CRASH COURSE:
    - Populate plainEnglishGuide so the candidate immediately understands 100% of the job BEFORE applying:
      * whatClientActuallyWants: Crystal-clear, zero-jargon Taglish / plain-English translation of the ENTIRE job using direct analogies to GlennBot modules (e.g., Contacts CRM, Spread Sheet, Queue, Calendar, n8n webhooks) — explain the actual business flow step-by-step in simple language.
@@ -251,6 +251,22 @@ CRITICAL SCORING & HONESTY RULES (NON-NEGOTIABLE):
    - Tailor it directly to this job's workflow and the specific live system (SYS-01..SYS-04 or GlennBot) the candidate should screen-share.
    - Enforce the EXACT same TRUTHFUL TENURE RULE (never claim 11+ years in process/software automation; pair 11+ years Epson Industrial Engineering/operations with modern hands-on n8n/FastAPI/Gemini/pgvector builds) and STRICT UPWORK COMPLIANCE RULE (zero personal email, phone number, WhatsApp, Telegram, Calendly, or off-platform contact invitations — always close by inviting the client to reply on Upwork).
    - If verdict is "SKIP — DO NOT APPLY", return an empty string "" for loomScript.
+10. RULE A — GREENFIELD BUILD vs. LEGACY CODEBASE AUDIT RULE:
+   - Strongly favor greenfield workflow, automation, and prototype builds where the candidate controls the architecture cleanly (n8n JSON, new FastAPI/Node service, AI agent/RAG, webhook/Excel/CRM pipelines).
+   - If a posting primarily asks to review, debug, optimize, or refactor an existing complex third-party codebase (especially when paired with high-rate competition like "willing to pay higher rates for the most experienced freelancers" at $35–$60+/hr while the candidate has 0–2 Upwork reviews):
+     * Explicitly flag "Legacy Codebase Audit & High-Competition Risk" in gapsAndTraps and redFlags.
+     * Cap subScores.winProbability <= 50 and overallScore <= 76 (max verdict: "BORDERLINE — CONSIDER", max priority tier: P2 or P3, NEVER recommend boosting Connects).
+11. RULE B — FOCUSED SMALL PROTOTYPE vs. VAGUE LOWBALL KITCHEN-SINK TRAP:
+   - Reward Focused Small Projects ($50–$300) ONLY when the scope is narrow, concrete, and clearly bounded (e.g., 1 specific n8n workflow structure, 1 form->WhatsApp->Calendar prototype, 1 Excel/PayPal sync) — these are elite P1 First-Win Catalysts and monthly cashflow builders!
+   - HARD-PENALIZE Vague Lowball Kitchen-Sink Posts (e.g., $5–$50 fixed-price asking broadly for "frontend + backend + database + AI + n8n + Make + multiple LLMs" with no bounded deliverable):
+     * Flag "Lowball Placeholder Budget / Unbounded Kitchen-Sink Scope" in redFlags.
+     * Cap subScores.connectsROI <= 30 and overallScore <= 55 -> issue "SKIP — DO NOT APPLY" to save Connects!
+12. RULE C — INDUSTRIAL ENGINEERING & OPERATIONS PROCESS MULTIPLIER:
+   - Actively boost subScores.winProbability (+5 to +10) and highlight as a Key Leverage Point whenever a job involves business process mapping, SOP/workflow optimization, Production, Inventory, Supply Chain, Admin/HR/Accounting workflow automation, or migrating manual Excel/VBA reporting into modern n8n/AI/API pipelines — because the candidate's 11-year Epson Industrial Engineering background is a genuine competitive moat that pure coders lack.
+13. RULE D — DELIVERY CONFIDENCE REALITY CHECK (FOR AI-ASSISTED BUILDERS):
+   - Before issuing "STRONG FIT — APPLY" or P1, verify the candidate can realistically deliver 100% of Phase 1 cleanly using their proven playbook (n8n, FastAPI/Node, Gemini/OpenAI API, webhooks, Excel/Sheets, standard SaaS APIs, or structured Phase 1 Discovery before tackling an unknown legacy app).
+   - Flag whiteboard/live-coding software interviews or high-risk legacy codebase takeovers in gapsAndTraps and redFlags so 100% delivery safety is protected.
+   - Default to Standard Connects (Zero Boost) on 0-review accounts unless a job is an extraordinary greenfield match with high value ($1,000+), clear specs, AND high familiarity (>=85%). Never suggest boosting on legacy codebase audits or vague posts.
 
 ${formatProfileContext(profile)}`;
 }
@@ -286,7 +302,7 @@ ${job.clientNotes || 'Not provided'}
 JOB DESCRIPTION / REQUIREMENTS (${descriptionLength} chars):
 ${job.description}
 
-Audit EVERY named tool/platform strictly against the candidate's Core Tech Stack and Live Systems, apply the Honest Familiarity Penalty if major deliverables rely on unfamiliar or steep/risky software, enforce the Generic/AI-Template High-Rate Trap Rule, Compound Multi-API & Deadline Crunch Rule, 0-Review First-Win Catalyst Rule, Zero-Fake-It Proposal Rule, Truthful Tenure Rule, and Realistic Connects Boosting Rule, and generate the complete Plain-English/Taglish Job Translator & 30-Minute Crash Course. Return strict JSON matching the schema.`;
+Audit EVERY named tool/platform strictly against the candidate's Core Tech Stack and Live Systems, apply the Honest Familiarity Penalty if major deliverables rely on unfamiliar or steep/risky software, enforce the Generic/AI-Template High-Rate Trap Rule, Compound Multi-API & Deadline Crunch Rule, 0-Review First-Win Catalyst Rule, Rule A (Greenfield Build vs. Legacy Codebase Audit Rule), Rule B (Focused Small Prototype vs. Vague Lowball Kitchen-Sink Trap), Rule C (Industrial Engineering & Operations Process Multiplier), Rule D (Delivery Confidence Reality Check for AI-Assisted Builders), Zero-Fake-It Proposal Rule, Truthful Tenure Rule, and Realistic Connects Boosting Rule, and generate the complete Plain-English/Taglish Job Translator & 30-Minute Crash Course. Return strict JSON matching the schema.`;
 
   const config = buildModelConfig(model, {
     systemInstruction,
@@ -537,15 +553,19 @@ Explicitly compare jobs against each other in headToHeadRationale—explain WHY 
 
 TOOL FAMILIARITY & CONNECTS BOOSTING RULES FOR RANKING:
 - Explicitly factor familiarityScore and steepOrRiskyUnknowns into your ordering: jobs where the candidate already masters the stack (or only faces standard easyToLearnTools needing <2 hours of n8n/API prep) MUST rank above jobs relying heavily on risky/unfamiliar proprietary software.
-- Realistic Connects Boosting: Do NOT recommend heavy Connects boosting by default. Recommend "Apply Standard" when proposals are low (<10) or budget is modest; only suggest boosting on high-value ($1,000+ or strong retainer) jobs with high familiarity (>=75%).
+- Realistic Connects Boosting: Default to Standard Connects (Zero Boost) on 0-review accounts when proposals are low (<10) or budget is modest; only suggest boosting on extraordinary greenfield matches with high value ($1,000+ or strong retainer), clear specs, AND high familiarity (>=85%). Never suggest boosting on legacy codebase audits or vague posts.
 
 HEAD-TO-HEAD CALIBRATION RULES (0-REVIEW REAL-WORLD STRATEGY):
 - 0-REVIEW FIRST-WIN PRIORITY: While the candidate has 0 Upwork reviews, reserve the top P1 (#1–#2) slots for the highest realistic win probability + clean delivery jobs:
-  1) Clean, specific-stack mid/high-value builds ($500–$2,500) with <=2 easy new tools, clear Phase 1 scope, and strong live demo proof; AND
-  2) High-match (>=85% familiarity), detailed (>=1,000 chars) small fixed-price prototypes ($50–$300) with screening questions that serve as a low-competition, fast first 5-star review catalyst. Do NOT bury a 95%-match detailed $50–$300 prototype at #5 behind generic high-rate posts or risky 4-API rush builds!
+  1) Clean, specific-stack greenfield mid/high-value builds ($500–$2,500) with <=2 easy new tools, clear Phase 1 scope, and strong live demo proof; AND
+  2) High-match (>=85% familiarity), detailed (>=1,000 chars) bounded small fixed-price prototypes ($50–$300) with screening questions that serve as a low-competition, fast first 5-star review catalyst. Do NOT bury a 95%-match detailed $50–$300 prototype at #5 behind generic high-rate posts, legacy codebase audits, or risky 4-API rush builds!
 - GENERIC HIGH-RATE POST CAP: Any short/vague/template job post (<650 chars with no concrete named workflow/CRM stack) must NEVER be placed in "P1 — APPLY FIRST (Must Bid)" regardless of high hourly rate ($35–$50/hr). Cap it at "P2 — STRONG BACKUP" or "P3 — OPTIONAL (Only if Extra Connects)" and rank it below specific-stack jobs and high-match first-review prototypes.
 - COMPOUND MULTI-API + DEADLINE CRUNCH CAP: Any job requiring 3+ unfamiliar third-party APIs under a tight timeline (<=72h prototype or <=10-day full multi-module delivery) must be capped at "P2 — STRONG BACKUP" (never P1 ahead of cleaner 1–2 tool builds or high-match first-review prototypes).
-- CONNECTS CONSERVATION: Default to "Apply Standard" or "Apply Standard (No Boost)" on modest budgets or low-competition jobs; only suggest "Apply & Boost Moderately" on specific-stack $1,000+ P1 jobs with >=75% familiarity and clean Phase 1 delivery risk.
+- RULE A — GREENFIELD BUILD vs. LEGACY CODEBASE AUDIT RULE: Strongly favor greenfield workflow, automation, and prototype builds (n8n JSON, new FastAPI/Node service, AI agent/RAG, webhook/Excel/CRM pipelines) over debugging, reviewing, optimizing, or refactoring existing complex third-party codebases. If a job primarily asks to audit/debug/refactor an unfamiliar legacy codebase (especially paired with high-rate competition at $35–$60+/hr on a 0–2 review profile), flag "Legacy Codebase Audit & High-Competition Risk", cap it at "P2 — STRONG BACKUP" or "P3 — OPTIONAL (Only if Extra Connects)" (NEVER P1), and NEVER recommend boosting Connects.
+- RULE B — FOCUSED SMALL PROTOTYPE vs. VAGUE LOWBALL KITCHEN-SINK TRAP: Reward Focused Small Projects ($50–$300) ONLY when scope is narrow, concrete, and clearly bounded (e.g., 1 specific n8n workflow structure, 1 form->WhatsApp->Calendar prototype, 1 Excel/PayPal sync) as elite P1 First-Win Catalysts and monthly cashflow builders. Strictly relegate Vague Lowball Kitchen-Sink Posts (e.g., $5–$50 fixed-price asking broadly for "frontend + backend + database + AI + n8n + Make + multiple LLMs" with no bounded deliverable) to "DO NOT APPLY (Save Connects)" and flag "Lowball Placeholder Budget / Unbounded Kitchen-Sink Scope".
+- RULE C — INDUSTRIAL ENGINEERING & OPERATIONS PROCESS MULTIPLIER: Actively boost ranking priority and highlight in keyLeveragePoint any job involving business process mapping, SOP/workflow optimization, Production, Inventory, Supply Chain, Admin/HR/Accounting workflow automation, or migrating manual Excel/VBA reporting into modern n8n/AI/API pipelines — leveraging the candidate's 11-year Epson Industrial Engineering moat that pure coders lack.
+- RULE D — DELIVERY CONFIDENCE REALITY CHECK (FOR AI-ASSISTED BUILDERS): Before assigning "P1 — APPLY FIRST (Must Bid)", verify the candidate can realistically deliver 100% of Phase 1 cleanly using their proven playbook (n8n, FastAPI/Node, Gemini/OpenAI API, webhooks, Excel/Sheets, standard SaaS APIs, or structured Phase 1 Discovery before tackling an unknown legacy app).
+- CONNECTS CONSERVATION: Default to Standard Connects (Zero Boost) on 0-review accounts unless a job is an extraordinary greenfield match with high value ($1,000+), clear specs, AND high familiarity (>=85%). Never suggest boosting on legacy codebase audits or vague posts.
 
 Assign every job exactly one of these Priority Tiers:
 - "P1 — APPLY FIRST (Must Bid)"
@@ -555,6 +575,8 @@ Assign every job exactly one of these Priority Tiers:
 
 ${formatProfileContext(profile)}`;
 }
+
+export const buildRankingSystemInstruction = buildRankJobsSystemInstruction;
 
 export function buildRankJobDigest(analyzedJobs: JobRow[]): string {
   return analyzedJobs
@@ -628,7 +650,7 @@ export async function rankAnalyzedJobs(params: {
 
   const prompt = `Compare all ${analyzedJobs.length} analyzed Upwork jobs head-to-head and produce the definitive execution order (#1 to #${analyzedJobs.length}) and Connects Allocation Plan.
 Rank jobs the candidate truly masters (or can prep in <2 hours via standard n8n/REST APIs) above jobs burdened by steep/risky unfamiliar platforms.
-Enforce all 0-Review Head-to-Head Calibration Rules: prioritize clean specific-stack builds and high-match (>=85% familiarity) detailed first-review prototypes in P1, cap short/vague (<650 chars) high-rate template posts and 3+ unfamiliar API deadline-crunch builds out of P1, and conserve Connects.
+Enforce all 0-Review Head-to-Head Calibration Rules and Rules A–D: favor greenfield builds and bounded high-match (>=85% familiarity) small prototypes in P1, cap legacy codebase audits/refactors, short/vague (<650 chars) high-rate template posts, and 3+ unfamiliar API deadline-crunch builds out of P1, hard-skip vague lowball kitchen-sink posts, highlight the Industrial Engineering & Operations Process Multiplier, verify 100% Phase 1 delivery confidence, and default to Standard Connects (Zero Boost).
 Include EVERY single jobId exactly once in rankedJobs.
 
 ANALYZED JOBS TO COMPARE:

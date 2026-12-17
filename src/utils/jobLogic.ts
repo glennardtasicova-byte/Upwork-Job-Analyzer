@@ -500,8 +500,15 @@ export function generateJobId(): string {
   return `job-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
+const LEGACY_V6_ENGINEERING_BG_PATTERN =
+  /11\+ years in Operations Leadership, Kaizen, CAPA, capacity forecasting, and supplier\/Excel macro reporting at Epson Precision/i;
+
 function profileNeedsAutoMigration(profile: Partial<CandidateProfile>): boolean {
   const stackText = typeof profile.coreTechStack === 'string' ? profile.coreTechStack : '';
+  const bgText =
+    typeof profile.engineeringBackground === 'string' ? profile.engineeringBackground : '';
+  const rubricText =
+    typeof profile.evaluationRubricNotes === 'string' ? profile.evaluationRubricNotes : '';
   const systems = Array.isArray(profile.liveSystems) ? profile.liveSystems : [];
   const systemsText = systems
     .map((s) => `${s?.name ?? ''} ${s?.summary ?? ''} ${s?.stack ?? ''} ${s?.proofImpact ?? ''}`)
@@ -516,7 +523,19 @@ function profileNeedsAutoMigration(profile: Partial<CandidateProfile>): boolean 
       (/12-module/i.test(`${s.name} ${s.summary}`) || /12 enterprise modules/i.test(s.proofImpact))
   );
   const missingFitAi = !systems.some((s) => s?.id === 'upwork-fit-engine');
-  return hasSupabase || hasCloudinary || !hasPgvector || hasOld12ModuleGlennBot || missingFitAi;
+  const hasLegacyV6Background = LEGACY_V6_ENGINEERING_BG_PATTERN.test(bgText);
+  const missingGreenfieldOrLegacyRubric =
+    !/\bgreenfield\b/i.test(rubricText) || !/legacy codebase/i.test(rubricText);
+
+  return (
+    hasSupabase ||
+    hasCloudinary ||
+    !hasPgvector ||
+    hasOld12ModuleGlennBot ||
+    missingFitAi ||
+    hasLegacyV6Background ||
+    missingGreenfieldOrLegacyRubric
+  );
 }
 
 function upgradeProfileFromDefaults(
@@ -540,11 +559,16 @@ function upgradeProfileFromDefaults(
     return existing ?? defSys;
   });
 
+  const isLegacyDefaultBg =
+    typeof prev.engineeringBackground === 'string' &&
+    (prev.engineeringBackground.includes('Process Automation Lead') ||
+      LEGACY_V6_ENGINEERING_BG_PATTERN.test(prev.engineeringBackground));
+
   const keepBg =
     Boolean(options?.preserveEngineeringBackground) &&
     typeof prev.engineeringBackground === 'string' &&
     prev.engineeringBackground.trim().length > 0 &&
-    !prev.engineeringBackground.includes('Process Automation Lead');
+    !isLegacyDefaultBg;
 
   const hasLegacyStackStrings =
     typeof prev.coreTechStack === 'string' &&
@@ -563,7 +587,9 @@ function upgradeProfileFromDefaults(
     Boolean(options?.preserveCustomStackAndRubric) &&
     typeof prev.evaluationRubricNotes === 'string' &&
     prev.evaluationRubricNotes.trim().length > 0 &&
-    prev.evaluationRubricNotes.includes('FIT-AI');
+    prev.evaluationRubricNotes.includes('FIT-AI') &&
+    /\bgreenfield\b/i.test(prev.evaluationRubricNotes) &&
+    /legacy codebase/i.test(prev.evaluationRubricNotes);
 
   return {
     ...defaultProfile,
@@ -602,7 +628,8 @@ function upgradeProfileFromDefaults(
 /**
  * Migrates any CandidateProfile object (from server ./data/profile.json or localStorage)
  * if it still has legacy Supabase/Cloudinary references, lacks pgvector, uses 12-Module GlennBot,
- * or is missing FIT-AI — while preserving custom targetRate, upworkStatus, and user-added systems.
+ * is missing FIT-AI, or predates the v7 Industrial Engineering + Greenfield/Legacy rubric —
+ * while preserving custom targetRate, upworkStatus, and user-added systems.
  */
 export function migrateProfileIfStale(
   candidate: CandidateProfile,
@@ -621,9 +648,10 @@ export function migrateProfileIfStale(
 }
 
 /**
- * Loads the current (v6) profile if present, or cleanly auto-upgrades a cached v5/v4/v3/v2/v1 profile
- * with the live Hetzner + pgvector Hybrid RAG + 13-Module GlennBot + FIT-AI proof inventory while
- * preserving custom targetRate, upworkStatus, and user-added live systems without touching saved Jobs/Rankings.
+ * Loads the current (v7) profile if present, or cleanly auto-upgrades a cached v6/v5/v4/v3/v2/v1 profile
+ * with the live Hetzner + pgvector Hybrid RAG + 13-Module GlennBot + FIT-AI proof inventory and
+ * v7 Industrial Engineering + Greenfield/Legacy rubric while preserving custom targetRate, upworkStatus,
+ * and user-added live systems without touching saved Jobs/Rankings.
  */
 export function resolveStoredProfile(
   currentRaw: string | null,
