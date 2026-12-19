@@ -28,6 +28,8 @@ import {
 
 const keyCooldownStore = new KeyCooldownStore();
 
+export const DEFAULT_STREAM_STALL_MS = 90_000;
+
 export type AnalysisStreamPhase = 'thinking' | 'writing';
 
 export interface AnalysisStreamProgress {
@@ -35,6 +37,13 @@ export interface AnalysisStreamProgress {
   chunksReceived: number;
   charsReceived: number;
   lastHeartbeatAt: string;
+}
+
+export interface AnalysisKeyAttemptInfo {
+  keyLabel: string;
+  attemptIndex: number;
+  isFailover: boolean;
+  priorFailureCount: number;
 }
 
 export class JobAnalysisCancelledError extends Error {
@@ -47,7 +56,21 @@ export class JobAnalysisCancelledError extends Error {
   }
 }
 
+export class StreamStallError extends Error {
+  statusCode = 504;
+  code = 'stream_stall' as const;
+  stallMs: number;
+
+  constructor(stallMs = DEFAULT_STREAM_STALL_MS) {
+    const secs = Math.max(1, Math.round(stallMs / 1000));
+    super(`Stream stalled (no chunks for ${secs}s) — failing over to next API key`);
+    this.name = 'StreamStallError';
+    this.stallMs = stallMs;
+  }
+}
+
 export function isAbortLikeError(err: unknown, signal?: AbortSignal): boolean {
+  if (err instanceof StreamStallError) return false;
   if (signal?.aborted) return true;
   if (err instanceof JobAnalysisCancelledError) return true;
   if (err instanceof Error && (err.name === 'AbortError' || err.name === 'JobAnalysisCancelledError')) {
@@ -69,15 +92,18 @@ export interface StreamChunkShape {
 }
 
 /**
- * Consumes a Gemini generateContentStream async iterable, distinguishing thought parts
- * (part.thought === true) from final JSON output text, emitting live heartbeat callbacks
- * on every chunk, and honoring manual AbortSignal cancellation.
+ * Opens and consumes a Gemini generateContentStream with a pure inactivity / silence watchdog.
+ * - ZERO total-duration cap: as long as chunks keep arriving within `stallTimeoutMs`, a job can run indefinitely.
+ * - If opening the stream OR waiting for the next chunk stays silent for `stallTimeoutMs` continuously,
+ *   ONLY this attempt is aborted and `StreamStallError` is thrown so key failover immediately rotates keys.
+ * - Manual `abortSignal` cancellation throws `JobAnalysisCancelledError` (never triggers key failover).
  */
-export async function consumeAnalysisStream(
-  stream: AsyncIterable<StreamChunkShape>,
+export async function openAndConsumeAnalysisStream(
+  createStream: (attemptSignal: AbortSignal) => Promise<AsyncIterable<StreamChunkShape>>,
   options?: {
     onProgress?: (info: AnalysisStreamProgress) => void;
     abortSignal?: AbortSignal;
+    stallTimeoutMs?: number;
     now?: () => string;
   }
 ): Promise<{
@@ -88,6 +114,84 @@ export async function consumeAnalysisStream(
   lastHeartbeatAt: string | null;
 }> {
   const nowFn = options?.now ?? (() => new Date().toISOString());
+  const userSignal = options?.abortSignal;
+  const stallTimeoutMs =
+    typeof options?.stallTimeoutMs === 'number' && options.stallTimeoutMs > 0
+      ? options.stallTimeoutMs
+      : DEFAULT_STREAM_STALL_MS;
+
+  if (userSignal?.aborted) {
+    throw new JobAnalysisCancelledError();
+  }
+
+  const attemptController = new AbortController();
+  let stalled = false;
+  let userCancelled = false;
+
+  let stallTimer: ReturnType<typeof setTimeout> | undefined;
+  let rejectPendingWait: ((err: Error) => void) | null = null;
+
+  const clearStallTimer = () => {
+    if (stallTimer !== undefined) {
+      clearTimeout(stallTimer);
+      stallTimer = undefined;
+    }
+  };
+
+  const onUserAbort = () => {
+    userCancelled = true;
+    clearStallTimer();
+    attemptController.abort();
+    rejectPendingWait?.(new JobAnalysisCancelledError());
+  };
+
+  userSignal?.addEventListener('abort', onUserAbort, { once: true });
+
+  const raceWithInactivityWatchdog = <T>(promise: Promise<T>): Promise<T> => {
+    if (userCancelled || userSignal?.aborted) {
+      return Promise.reject(new JobAnalysisCancelledError());
+    }
+    if (stalled) {
+      return Promise.reject(new StreamStallError(stallTimeoutMs));
+    }
+
+    return new Promise<T>((resolve, reject) => {
+      let settled = false;
+      const finish = (fn: () => void) => {
+        if (settled) return;
+        settled = true;
+        clearStallTimer();
+        rejectPendingWait = null;
+        fn();
+      };
+
+      rejectPendingWait = (err: Error) => {
+        finish(() => reject(err));
+      };
+
+      clearStallTimer();
+      stallTimer = setTimeout(() => {
+        stalled = true;
+        attemptController.abort();
+        finish(() => reject(new StreamStallError(stallTimeoutMs)));
+      }, stallTimeoutMs);
+
+      promise.then(
+        (value) => finish(() => resolve(value)),
+        (err) => {
+          if (userCancelled || userSignal?.aborted) {
+            finish(() => reject(new JobAnalysisCancelledError()));
+          } else if (stalled) {
+            finish(() => reject(new StreamStallError(stallTimeoutMs)));
+          } else {
+            finish(() => reject(err));
+          }
+        }
+      );
+    });
+  };
+
+  let iterator: AsyncIterator<StreamChunkShape> | null = null;
   let fullText = '';
   let chunksReceived = 0;
   let charsReceived = 0;
@@ -95,67 +199,111 @@ export async function consumeAnalysisStream(
   let lastPhase: AnalysisStreamPhase = 'thinking';
   let lastHeartbeatAt: string | null = null;
 
-  if (options?.abortSignal?.aborted) {
-    throw new JobAnalysisCancelledError();
-  }
+  try {
+    const stream = await raceWithInactivityWatchdog(createStream(attemptController.signal));
+    iterator = stream[Symbol.asyncIterator]();
 
-  for await (const chunk of stream) {
-    if (options?.abortSignal?.aborted) {
+    while (true) {
+      const step = await raceWithInactivityWatchdog(iterator.next());
+      if (step.done) break;
+
+      if (userCancelled || userSignal?.aborted) {
+        throw new JobAnalysisCancelledError();
+      }
+
+      const chunk = step.value;
+      chunksReceived += 1;
+      const parts = chunk?.candidates?.[0]?.content?.parts;
+      let sawThought = false;
+      let sawOutputText = false;
+
+      if (Array.isArray(parts) && parts.length > 0) {
+        for (const part of parts) {
+          const partText = typeof part?.text === 'string' ? part.text : '';
+          if (part?.thought === true) {
+            sawThought = true;
+            charsReceived += partText.length;
+          } else if (partText.length > 0) {
+            sawOutputText = true;
+            fullText += partText;
+            charsReceived += partText.length;
+          }
+        }
+      } else if (typeof chunk?.text === 'string' && chunk.text.length > 0) {
+        sawOutputText = true;
+        fullText += chunk.text;
+        charsReceived += chunk.text.length;
+      }
+
+      if (sawOutputText) {
+        hasStartedWriting = true;
+        lastPhase = 'writing';
+      } else if (hasStartedWriting) {
+        lastPhase = 'writing';
+      } else if (sawThought) {
+        lastPhase = 'thinking';
+      }
+
+      lastHeartbeatAt = nowFn();
+      options?.onProgress?.({
+        phase: lastPhase,
+        chunksReceived,
+        charsReceived,
+        lastHeartbeatAt,
+      });
+    }
+
+    if (userCancelled || userSignal?.aborted) {
       throw new JobAnalysisCancelledError();
     }
 
-    chunksReceived += 1;
-    const parts = chunk?.candidates?.[0]?.content?.parts;
-    let sawThought = false;
-    let sawOutputText = false;
-
-    if (Array.isArray(parts) && parts.length > 0) {
-      for (const part of parts) {
-        const partText = typeof part?.text === 'string' ? part.text : '';
-        if (part?.thought === true) {
-          sawThought = true;
-          charsReceived += partText.length;
-        } else if (partText.length > 0) {
-          sawOutputText = true;
-          fullText += partText;
-          charsReceived += partText.length;
-        }
-      }
-    } else if (typeof chunk?.text === 'string' && chunk.text.length > 0) {
-      sawOutputText = true;
-      fullText += chunk.text;
-      charsReceived += chunk.text.length;
-    }
-
-    if (sawOutputText) {
-      hasStartedWriting = true;
-      lastPhase = 'writing';
-    } else if (hasStartedWriting) {
-      lastPhase = 'writing';
-    } else if (sawThought) {
-      lastPhase = 'thinking';
-    }
-
-    lastHeartbeatAt = nowFn();
-    options?.onProgress?.({
-      phase: lastPhase,
+    return {
+      fullText,
       chunksReceived,
       charsReceived,
+      lastPhase,
       lastHeartbeatAt,
-    });
+    };
+  } catch (err: unknown) {
+    if (stalled || err instanceof StreamStallError) {
+      if (iterator?.return) {
+        void Promise.resolve(iterator.return()).catch(() => {});
+      }
+      throw err instanceof StreamStallError ? err : new StreamStallError(stallTimeoutMs);
+    }
+    if (userCancelled || isAbortLikeError(err, userSignal)) {
+      if (iterator?.return) {
+        void Promise.resolve(iterator.return()).catch(() => {});
+      }
+      throw new JobAnalysisCancelledError();
+    }
+    throw err;
+  } finally {
+    clearStallTimer();
+    rejectPendingWait = null;
+    userSignal?.removeEventListener('abort', onUserAbort);
   }
+}
 
-  if (options?.abortSignal?.aborted) {
-    throw new JobAnalysisCancelledError();
+/**
+ * Consumes an already-opened Gemini generateContentStream async iterable with optional inactivity watchdog.
+ */
+export async function consumeAnalysisStream(
+  stream: AsyncIterable<StreamChunkShape>,
+  options?: {
+    onProgress?: (info: AnalysisStreamProgress) => void;
+    abortSignal?: AbortSignal;
+    stallTimeoutMs?: number;
+    now?: () => string;
   }
-
-  return {
-    fullText,
-    chunksReceived,
-    charsReceived,
-    lastPhase,
-    lastHeartbeatAt,
-  };
+): Promise<{
+  fullText: string;
+  chunksReceived: number;
+  charsReceived: number;
+  lastPhase: AnalysisStreamPhase;
+  lastHeartbeatAt: string | null;
+}> {
+  return await openAndConsumeAnalysisStream(async () => stream, options);
 }
 
 function createAiClientForKey(apiKey: string): GoogleGenAI {
@@ -262,6 +410,10 @@ async function withTransientServerRetry<T>(
       return await fn();
     } catch (err: unknown) {
       lastError = err;
+      if (err instanceof StreamStallError) {
+        // Never retry a stalled stream on the same key — let executeWithKeyFailover rotate immediately
+        throw err;
+      }
       if (isAbortLikeError(err, signal)) {
         throw new JobAnalysisCancelledError();
       }
@@ -288,6 +440,13 @@ export function formatGeminiError(err: unknown): {
   allKeysExhausted?: boolean;
   keyFailures?: KeyFailureSummary[];
 } {
+  if (err instanceof StreamStallError) {
+    return {
+      status: 504,
+      message: err.message,
+    };
+  }
+
   if (err instanceof JobAnalysisCancelledError) {
     return {
       status: 499,
@@ -429,13 +588,23 @@ export async function analyzeSingleJob(params: {
   profile: CandidateProfile;
   backupApiKeys?: unknown;
   abortSignal?: AbortSignal;
+  stallTimeoutMs?: number;
   onProgress?: (info: AnalysisStreamProgress) => void;
+  onKeyAttempt?: (info: AnalysisKeyAttemptInfo) => void;
 }): Promise<{
   analysis: JobAnalysis;
   keyUsed: KeyUsedMeta;
   keyFailures: KeyFailureSummary[];
 }> {
-  const { job, profile, backupApiKeys, abortSignal, onProgress } = params;
+  const {
+    job,
+    profile,
+    backupApiKeys,
+    abortSignal,
+    stallTimeoutMs = DEFAULT_STREAM_STALL_MS,
+    onProgress,
+    onKeyAttempt,
+  } = params;
   const { analysisModel: model } = getActiveModelConfig();
   const systemInstruction = buildAnalyzeJobSystemInstruction(profile);
   const descriptionLength = (job.description || '').trim().length;
@@ -679,26 +848,37 @@ Audit EVERY named tool/platform strictly against the candidate's Core Tech Stack
     envApiKey: process.env.GEMINI_API_KEY,
     backupApiKeys,
     cooldownStore: keyCooldownStore,
+    onAttemptKey: (info) => {
+      onKeyAttempt?.({
+        keyLabel: info.keyLabel,
+        attemptIndex: info.attemptIndex,
+        isFailover: info.isFailover,
+        priorFailureCount: info.priorFailureCount,
+      });
+    },
     runWithKey: async (apiKey) => {
       if (abortSignal?.aborted) {
         throw new JobAnalysisCancelledError();
       }
       const ai = createAiClientForKey(apiKey);
       const { fullText } = await withTransientServerRetry(
-        async () => {
-          const stream = await ai.models.generateContentStream({
-            model,
-            contents: prompt,
-            config: {
-              ...config,
-              ...(abortSignal ? { abortSignal } : {}),
-            },
-          });
-          return await consumeAnalysisStream(stream, {
-            onProgress,
-            abortSignal,
-          });
-        },
+        async () =>
+          await openAndConsumeAnalysisStream(
+            (attemptSignal) =>
+              ai.models.generateContentStream({
+                model,
+                contents: prompt,
+                config: {
+                  ...config,
+                  abortSignal: attemptSignal,
+                },
+              }),
+            {
+              onProgress,
+              abortSignal,
+              stallTimeoutMs,
+            }
+          ),
         1,
         abortSignal
       );

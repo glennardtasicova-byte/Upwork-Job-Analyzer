@@ -260,6 +260,9 @@ export interface BatchQueueStatus {
   chunksReceived: number;
   charsReceived: number;
   lastHeartbeatAt: string | null;
+  currentKeyLabel: string | null;
+  currentKeyIsFailover?: boolean;
+  failoverCount: number;
   startedAt: string | null;
   completedJobsMap: Record<string, JobAnalysis>;
   errorsMap: Record<string, string>;

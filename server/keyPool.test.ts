@@ -304,3 +304,62 @@ test('executeWithKeyFailover rethrows manual AbortError / 499 cancellation immed
 
   assert.deepEqual(tried, ['AIzaSyPrimaryKey1111']);
 });
+
+test('StreamStallError classifies as transient failover+cooldown and automatically fails over from stalled primary key to Backup Key #1', async () => {
+  const { StreamStallError, openAndConsumeAnalysisStream } = await import('./geminiService.ts');
+
+  const classified = classifyGeminiKeyError(new StreamStallError(90_000));
+  assert.deepEqual(classified, {
+    code: 'transient',
+    reason: 'Stream stalled (no chunks for 90s) — failing over to next API key',
+    shouldFailover: true,
+    triggerCooldown: true,
+    httpStatus: 504,
+  });
+
+  const store = new KeyCooldownStore(60_000);
+  const attempts: Array<{ keyLabel: string; isFailover: boolean; attemptIndex: number }> = [];
+
+  const result = await executeWithKeyFailover({
+    envApiKey: 'AIzaSyStalledPrimary1234',
+    backupApiKeys: [{ id: 'bk-1', label: 'Backup #1', key: 'AIzaSyHealthyBackupABCD' }],
+    cooldownStore: store,
+    onAttemptKey: ({ keyLabel, isFailover, attemptIndex }) => {
+      attempts.push({ keyLabel, isFailover, attemptIndex });
+    },
+    runWithKey: async (apiKey) => {
+      if (apiKey === 'AIzaSyStalledPrimary1234') {
+        // Frozen TCP stream emitting 0 chunks past stallTimeoutMs -> throws StreamStallError
+        return await openAndConsumeAnalysisStream(
+          () => new Promise<never>(() => {}),
+          { stallTimeoutMs: 35 }
+        );
+      }
+
+      // Backup Key #1 streams cleanly and succeeds
+      async function* healthyBackupStream() {
+        yield {
+          candidates: [{ content: { parts: [{ text: 'Thinking on backup...', thought: true }] } }],
+        };
+        yield {
+          candidates: [{ content: { parts: [{ text: '{"ok":true}' }] } }],
+        };
+      }
+      return await openAndConsumeAnalysisStream(async () => healthyBackupStream(), {
+        stallTimeoutMs: 100,
+      });
+    },
+  });
+
+  assert.equal(attempts.length, 2);
+  assert.equal(attempts[0].keyLabel, 'Server .env (•••1234)');
+  assert.equal(attempts[0].isFailover, false);
+  assert.equal(attempts[1].keyLabel, 'Backup #1 (•••ABCD)');
+  assert.equal(attempts[1].isFailover, true);
+  assert.equal(result.keyUsed.id, 'bk-1');
+  assert.equal(result.keyUsed.failedOver, true);
+  assert.equal(result.failures.length, 1);
+  assert.equal(result.failures[0].code, 'transient');
+  assert.match(result.failures[0].reason, /stream stalled/i);
+  assert.deepEqual(JSON.parse(result.data.fullText), { ok: true });
+});

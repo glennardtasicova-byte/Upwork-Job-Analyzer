@@ -1,13 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  DEFAULT_STREAM_STALL_MS,
   JobAnalysisCancelledError,
+  StreamStallError,
   buildAnalyzeJobSystemInstruction,
   buildRankJobDigest,
   buildRankJobsSystemInstruction,
   buildRankingSystemInstruction,
   consumeAnalysisStream,
   formatGeminiError,
+  isAbortLikeError,
+  openAndConsumeAnalysisStream,
 } from './geminiService.ts';
 import { DEFAULT_PROFILE } from '../src/data/defaultProfile.ts';
 import type { JobRow } from '../src/types/jobs.ts';
@@ -280,4 +284,78 @@ test('consumeAnalysisStream separates thought chunks from JSON output, emits liv
       return true;
     }
   );
+});
+
+test('openAndConsumeAnalysisStream enforces 90s default inactivity stall watchdog while allowing slow-but-active streams to run indefinitely past stallMs', async () => {
+  assert.equal(DEFAULT_STREAM_STALL_MS, 90_000);
+
+  // 1. Frozen initial stream handle (never resolves) -> aborts attempt and throws StreamStallError (distinct from user AbortError)
+  let attemptSignalAborted = false;
+  await assert.rejects(
+    async () => {
+      await openAndConsumeAnalysisStream(
+        (attemptSignal) => {
+          attemptSignal.addEventListener('abort', () => {
+            attemptSignalAborted = true;
+          });
+          return new Promise<never>(() => {});
+        },
+        { stallTimeoutMs: 40 }
+      );
+    },
+    (err: unknown) => {
+      assert.ok(err instanceof StreamStallError);
+      assert.equal(err.statusCode, 504);
+      assert.equal(isAbortLikeError(err), false);
+      const formatted = formatGeminiError(err);
+      assert.equal(formatted.status, 504);
+      assert.match(formatted.message, /stream stalled/i);
+      return true;
+    }
+  );
+  assert.equal(attemptSignalAborted, true);
+
+  // 2. Frozen mid-stream (emits 1 thought chunk then stalls silently > stallTimeoutMs) -> throws StreamStallError
+  await assert.rejects(
+    async () => {
+      async function* stalledMidStream() {
+        yield {
+          candidates: [{ content: { parts: [{ text: 'Thinking...', thought: true }] } }],
+        };
+        await new Promise<never>(() => {});
+      }
+      await openAndConsumeAnalysisStream(async () => stalledMidStream(), { stallTimeoutMs: 40 });
+    },
+    (err: unknown) => err instanceof StreamStallError && err.statusCode === 504
+  );
+
+  // 3. Slow-but-active stream emitting chunks every 25ms for ~150ms total (> 3x stallTimeoutMs=55ms) NEVER aborts
+  const startedAt = Date.now();
+  async function* slowActiveStream() {
+    const chunks = [
+      { candidates: [{ content: { parts: [{ text: 'Thought 1 ', thought: true }] } }] },
+      { candidates: [{ content: { parts: [{ text: 'Thought 2 ', thought: true }] } }] },
+      { candidates: [{ content: { parts: [{ text: 'Thought 3 ', thought: true }] } }] },
+      { candidates: [{ content: { parts: [{ text: '{"verdict":"STRONG FIT — APPLY",' }] } }] },
+      { candidates: [{ content: { parts: [{ text: '"overallScore":94}' }] } }] },
+    ];
+    for (const chunk of chunks) {
+      await new Promise((r) => setTimeout(r, 25));
+      yield chunk;
+    }
+  }
+
+  const res = await openAndConsumeAnalysisStream(async () => slowActiveStream(), {
+    stallTimeoutMs: 55,
+  });
+  const totalElapsed = Date.now() - startedAt;
+  assert.ok(
+    totalElapsed > 100,
+    `Expected total stream duration (${totalElapsed}ms) to exceed stallTimeoutMs (55ms)`
+  );
+  assert.equal(res.chunksReceived, 5);
+  assert.deepEqual(JSON.parse(res.fullText), {
+    verdict: 'STRONG FIT — APPLY',
+    overallScore: 94,
+  });
 });

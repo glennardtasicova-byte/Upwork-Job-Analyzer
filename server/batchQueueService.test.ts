@@ -76,15 +76,29 @@ test('BatchQueueManager defaults to sequential concurrency=1 with 2s cooldown, c
 
   let observedThinkingStatus = false;
   let observedWritingStatus = false;
+  let observedPrimaryKeyLabel: string | null = null;
+  let observedFailoverKeyLabel: string | null = null;
+  let receivedBackupKeysCount = 0;
 
   const manager = new BatchQueueManager({
     queueFilePath: queueFile,
     cooldownMs: 30,
     syncEveryNCompleted: 2,
-    analyzeJob: async ({ job, onProgress }) => {
+    analyzeJob: async ({ job, backupApiKeys, onProgress, onKeyAttempt }) => {
+      if (Array.isArray(backupApiKeys)) {
+        receivedBackupKeysCount = backupApiKeys.length;
+      }
       startTimestamps.push(Date.now());
       activeNow += 1;
       maxConcurrentSeen = Math.max(maxConcurrentSeen, activeNow);
+
+      onKeyAttempt?.({
+        keyLabel: 'Server .env (•••1234)',
+        attemptIndex: 0,
+        isFailover: false,
+        priorFailureCount: 0,
+      });
+      observedPrimaryKeyLabel = manager.getStatus().currentKeyLabel;
 
       onProgress?.({
         phase: 'thinking',
@@ -95,6 +109,17 @@ test('BatchQueueManager defaults to sequential concurrency=1 with 2s cooldown, c
       const duringThinking = manager.getStatus();
       if (duringThinking.currentPhase === 'thinking' && duringThinking.chunksReceived === 12) {
         observedThinkingStatus = true;
+      }
+
+      if (job.title === 'Automation Job #2') {
+        // Simulate automatic stall/quota failover to Backup #1
+        onKeyAttempt?.({
+          keyLabel: 'Backup #1 (•••9999)',
+          attemptIndex: 1,
+          isFailover: true,
+          priorFailureCount: 1,
+        });
+        observedFailoverKeyLabel = manager.getStatus().currentKeyLabel;
       }
 
       await new Promise((r) => setTimeout(r, 15));
@@ -171,6 +196,9 @@ test('BatchQueueManager defaults to sequential concurrency=1 with 2s cooldown, c
 
     assert.equal(observedThinkingStatus, true, 'Expected live thinking phase & chunks in status');
     assert.equal(observedWritingStatus, true, 'Expected live writing phase & heartbeat in status');
+    assert.equal(receivedBackupKeysCount, 1, 'Expected backupApiKeys to be forwarded to analyzeJob');
+    assert.equal(observedPrimaryKeyLabel, 'Server .env (•••1234)');
+    assert.equal(observedFailoverKeyLabel, 'Backup #1 (•••9999)');
 
     const finalStatus = manager.getStatus();
     assert.equal(finalStatus.active, false);
@@ -179,6 +207,7 @@ test('BatchQueueManager defaults to sequential concurrency=1 with 2s cooldown, c
     assert.equal(finalStatus.cancelled, false);
     assert.equal(finalStatus.currentPhase, null);
     assert.equal(finalStatus.chunksReceived, 0);
+    assert.equal(finalStatus.failoverCount, 1);
     assert.ok(finalStatus.finishedAt);
     assert.equal(Object.keys(finalStatus.completedJobsMap).length, 4);
     assert.equal(maxConcurrentSeen, 1, 'Expected strictly sequential concurrency=1 execution');
@@ -434,6 +463,8 @@ test('Express /api/batch-analyze/start, /status, and /cancel endpoints operate e
         chunksReceived: number;
         charsReceived: number;
         lastHeartbeatAt: string | null;
+        currentKeyLabel: string | null;
+        failoverCount: number;
       };
     };
     assert.equal(startBody.ok, true);
@@ -444,6 +475,7 @@ test('Express /api/batch-analyze/start, /status, and /cancel endpoints operate e
     assert.equal(typeof startBody.status.chunksReceived, 'number');
     assert.equal(typeof startBody.status.charsReceived, 'number');
     assert.ok(startBody.status.lastHeartbeatAt);
+    assert.equal(typeof startBody.status.failoverCount, 'number');
 
     // 3. Cancel endpoint returns ok + updated status
     const cancelRes = await fetch(`${baseUrl}/api/batch-analyze/cancel`, { method: 'POST' });

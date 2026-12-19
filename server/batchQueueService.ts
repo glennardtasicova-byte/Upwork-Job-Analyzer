@@ -16,6 +16,7 @@ import {
   analyzeSingleJob,
   formatGeminiError,
   isAbortLikeError,
+  type AnalysisKeyAttemptInfo,
   type AnalysisStreamProgress,
 } from './geminiService.ts';
 import { syncJobsToGlennBot } from './glennbotSyncService.ts';
@@ -42,6 +43,7 @@ export type BatchAnalyzeJobFn = (params: {
   backupApiKeys?: unknown;
   abortSignal?: AbortSignal;
   onProgress?: (info: AnalysisStreamProgress) => void;
+  onKeyAttempt?: (info: AnalysisKeyAttemptInfo) => void;
 }) => Promise<{
   analysis: JobAnalysis;
   keyUsed: KeyUsedMeta;
@@ -89,6 +91,9 @@ function createEmptyBatchStatus(): BatchQueueStatus {
     chunksReceived: 0,
     charsReceived: 0,
     lastHeartbeatAt: null,
+    currentKeyLabel: null,
+    currentKeyIsFailover: false,
+    failoverCount: 0,
     startedAt: null,
     completedJobsMap: {},
     errorsMap: {},
@@ -195,6 +200,12 @@ export class BatchQueueManager {
         chunksReceived: 0,
         charsReceived: 0,
         lastHeartbeatAt: null,
+        currentKeyLabel: null,
+        currentKeyIsFailover: false,
+        failoverCount:
+          typeof parsed.failoverCount === 'number' && Number.isFinite(parsed.failoverCount)
+            ? Math.max(0, parsed.failoverCount)
+            : 0,
         startedAt: typeof parsed.startedAt === 'string' ? parsed.startedAt : null,
         completedJobsMap:
           parsed.completedJobsMap && typeof parsed.completedJobsMap === 'object'
@@ -245,6 +256,9 @@ export class BatchQueueManager {
         chunksReceived: targetState.chunksReceived ?? 0,
         charsReceived: targetState.charsReceived ?? 0,
         lastHeartbeatAt: targetState.lastHeartbeatAt ?? null,
+        currentKeyLabel: targetState.currentKeyLabel ?? null,
+        currentKeyIsFailover: Boolean(targetState.currentKeyIsFailover),
+        failoverCount: targetState.failoverCount ?? 0,
         startedAt: targetState.startedAt,
         completedJobsMap: targetState.completedJobsMap,
         errorsMap: targetState.errorsMap,
@@ -381,6 +395,9 @@ export class BatchQueueManager {
       chunksReceived: 0,
       charsReceived: 0,
       lastHeartbeatAt: startedAt,
+      currentKeyLabel: null,
+      currentKeyIsFailover: false,
+      failoverCount: 0,
       startedAt,
       completedJobsMap: {},
       errorsMap: {},
@@ -505,6 +522,7 @@ export class BatchQueueManager {
 
         let lastProgressPersistMs = 0;
         let lastPersistedPhase: 'thinking' | 'writing' | null = 'thinking';
+        let keyAttemptCallbackFired = false;
 
         try {
           if (this.cancelRequested) {
@@ -522,6 +540,20 @@ export class BatchQueueManager {
             profile,
             backupApiKeys,
             abortSignal: jobAbortController.signal,
+            onKeyAttempt: (info) => {
+              keyAttemptCallbackFired = true;
+              this.state.currentKeyLabel = sanitizeSecretFromText(info.keyLabel).slice(0, 100);
+              this.state.currentKeyIsFailover = info.isFailover;
+              if (info.attemptIndex > 0) {
+                this.state.failoverCount += 1;
+                this.state.currentPhase = 'thinking';
+                this.state.chunksReceived = 0;
+                this.state.charsReceived = 0;
+                this.state.lastHeartbeatAt = new Date().toISOString();
+                lastPersistedPhase = 'thinking';
+              }
+              this.persistState();
+            },
             onProgress: (info) => {
               this.state.currentPhase = info.phase;
               this.state.chunksReceived = info.chunksReceived;
@@ -540,6 +572,18 @@ export class BatchQueueManager {
               }
             },
           });
+
+          if (!keyAttemptCallbackFired && result.keyUsed) {
+            const baseLabel =
+              result.keyUsed.source === 'env' ? 'Server .env' : result.keyUsed.label;
+            this.state.currentKeyLabel = sanitizeSecretFromText(
+              `${baseLabel} (${result.keyUsed.masked})`
+            ).slice(0, 100);
+            this.state.currentKeyIsFailover = Boolean(result.keyUsed.failedOver);
+            if (result.keyFailures && result.keyFailures.length > 0) {
+              this.state.failoverCount += result.keyFailures.length;
+            }
+          }
 
           this.state.completedJobsMap[jobId] = result.analysis;
           delete this.state.errorsMap[jobId];
@@ -608,6 +652,8 @@ export class BatchQueueManager {
       this.state.chunksReceived = 0;
       this.state.charsReceived = 0;
       this.state.lastHeartbeatAt = null;
+      this.state.currentKeyLabel = null;
+      this.state.currentKeyIsFailover = false;
       this.state.cancelled = this.cancelRequested;
       this.state.finishedAt = new Date().toISOString();
       this.persistState();

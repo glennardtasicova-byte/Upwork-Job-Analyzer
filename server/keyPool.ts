@@ -242,11 +242,31 @@ export class KeyCooldownStore {
 }
 
 export function classifyGeminiKeyError(err: unknown): ClassifiedKeyError {
-  const e = err as { name?: string; status?: number; statusCode?: number; message?: string };
+  const e = err as {
+    name?: string;
+    code?: string;
+    status?: number;
+    statusCode?: number;
+    message?: string;
+  };
   const status = e?.statusCode ?? e?.status ?? 0;
   const rawMessage = typeof e?.message === 'string' ? e.message : '';
   const lower = rawMessage.toLowerCase();
   const detail = extractReadableGoogleErrorDetail(rawMessage, MAX_ERROR_DETAIL_LENGTH);
+
+  if (e?.name === 'StreamStallError' || e?.code === 'stream_stall') {
+    const reason =
+      detail && /stream stalled/i.test(detail)
+        ? detail
+        : 'Stream stalled (no chunks for 90s) — failing over to next API key';
+    return {
+      code: 'transient',
+      reason,
+      shouldFailover: true,
+      triggerCooldown: true,
+      httpStatus: 504,
+    };
+  }
 
   if (
     status === 499 ||
@@ -395,11 +415,23 @@ export function buildAllKeysFailureSummary(failures: KeyFailureSummary[]): strin
   return `All ${failures.length} Gemini API keys failed — ${segments.join(' | ')}. Open Backup API Keys to inspect per-key errors or test individual keys.`;
 }
 
+export function formatPoolKeyLabel(candidate: Pick<PoolKeyCandidate, 'label' | 'masked' | 'source'>): string {
+  const baseLabel = candidate.source === 'env' ? 'Server .env' : candidate.label;
+  return `${baseLabel} (${candidate.masked})`;
+}
+
 export async function executeWithKeyFailover<T>(params: {
   envApiKey: string | undefined;
   backupApiKeys?: unknown;
   cooldownStore: KeyCooldownStore;
   runWithKey: (apiKey: string, candidate: PoolKeyCandidate) => Promise<T>;
+  onAttemptKey?: (info: {
+    candidate: PoolKeyCandidate;
+    keyLabel: string;
+    attemptIndex: number;
+    isFailover: boolean;
+    priorFailureCount: number;
+  }) => void;
   now?: () => number;
 }): Promise<{
   data: T;
@@ -422,6 +454,16 @@ export async function executeWithKeyFailover<T>(params: {
 
   for (let i = 0; i < ordered.length; i++) {
     const candidate = ordered[i];
+    const keyLabel = formatPoolKeyLabel(candidate);
+    const isFailover = failures.length > 0 || candidate.source === 'backup';
+    params.onAttemptKey?.({
+      candidate,
+      keyLabel,
+      attemptIndex: i,
+      isFailover,
+      priorFailureCount: failures.length,
+    });
+
     try {
       const data = await params.runWithKey(candidate.key, candidate);
       params.cooldownStore.clearCooldown(candidate.keyHash);
@@ -464,6 +506,13 @@ export async function executeWithKeyFailover<T>(params: {
 
       if (!classified.shouldFailover) {
         throw err;
+      }
+
+      if (i + 1 < ordered.length) {
+        const nextLabel = formatPoolKeyLabel(ordered[i + 1]);
+        console.warn(
+          `[Gemini KeyPool] ${keyLabel} failed (${classified.reason}) — failing over to ${nextLabel}`
+        );
       }
     }
   }
