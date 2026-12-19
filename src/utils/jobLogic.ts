@@ -982,6 +982,7 @@ export function mergeBatchStatusIntoJobs(
     completedJobsMap: Record<string, JobAnalysis>;
     errorsMap: Record<string, string>;
     activeJobs?: Array<{ jobId: string }>;
+    queuedJobIds?: string[];
     currentJobId?: string | null;
   } | null
 ): { jobs: JobRow[]; changed: boolean } {
@@ -990,12 +991,16 @@ export function mergeBatchStatusIntoJobs(
   }
 
   const activeIds = new Set<string>();
+  const queuedIds = new Set<string>();
   if (batchStatus.active) {
     for (const item of batchStatus.activeJobs ?? []) {
       if (item?.jobId) activeIds.add(item.jobId);
     }
     if (batchStatus.currentJobId) {
       activeIds.add(batchStatus.currentJobId);
+    }
+    for (const id of batchStatus.queuedJobIds ?? []) {
+      if (id) queuedIds.add(id);
     }
   }
 
@@ -1045,6 +1050,14 @@ export function mergeBatchStatusIntoJobs(
       return {
         ...job,
         status: 'Analyzing...' as const,
+        errorMessage: undefined,
+      };
+    }
+
+    if (batchStatus.active && queuedIds.has(job.id) && job.errorMessage) {
+      changed = true;
+      return {
+        ...job,
         errorMessage: undefined,
       };
     }

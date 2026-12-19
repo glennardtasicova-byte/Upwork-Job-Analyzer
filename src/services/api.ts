@@ -15,7 +15,7 @@ import type {
   TestBackupKeyResult,
 } from '../types/jobs';
 
-export const SINGLE_JOB_ANALYSIS_TIMEOUT_MS = 95_000;
+export const SINGLE_JOB_ANALYSIS_TIMEOUT_MS = 190_000;
 
 export class ApiRequestError extends Error {
   status: number;

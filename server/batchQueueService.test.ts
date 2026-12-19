@@ -4,7 +4,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
-import { BatchQueueManager } from './batchQueueService.ts';
+import {
+  BatchQueueManager,
+  DEFAULT_BATCH_CONCURRENCY,
+  DEFAULT_BATCH_COOLDOWN_MS,
+} from './batchQueueService.ts';
 import { withJobTimeout } from './geminiService.ts';
 import { createApiApp } from '../server.ts';
 import { resolveAuthGateConfig } from './authGate.ts';
@@ -50,24 +54,37 @@ function makeSampleJobs(count: number): JobRow[] {
   }));
 }
 
-test('BatchQueueManager runs with concurrency=2, persists batch-queue.json without secrets, preserves funnel status, and auto-syncs to GlennBot', async () => {
+test('BatchQueueManager defaults to sequential concurrency=1 with 2s cooldown, clears stale errors on start, persists batch-queue.json without secrets, preserves funnel status, and auto-syncs to GlennBot', async () => {
+  assert.equal(DEFAULT_BATCH_CONCURRENCY, 1);
+  assert.equal(DEFAULT_BATCH_COOLDOWN_MS, 2_000);
+
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'batch-queue-test-'));
   const queueFile = path.join(tmpDir, 'batch-queue.json');
-  const jobs = makeSampleJobs(4);
+  const jobs = makeSampleJobs(4).map((job) => ({
+    ...job,
+    errorMessage: 'Previous timeout error that should be cleared immediately',
+  }));
   let activeNow = 0;
   let maxConcurrentSeen = 0;
-  const syncCalls: Array<{ jobCount: number; hasRanking: boolean }> = [];
+  const finishTimestamps: number[] = [];
+  const startTimestamps: number[] = [];
+  const syncCalls: Array<{
+    jobCount: number;
+    hasRanking: boolean;
+    anyQueuedErrorRemaining: boolean;
+  }> = [];
 
   const manager = new BatchQueueManager({
     queueFilePath: queueFile,
-    concurrency: 2,
-    staggerMs: 15,
+    cooldownMs: 30,
     syncEveryNCompleted: 2,
     analyzeJob: async ({ job }) => {
+      startTimestamps.push(Date.now());
       activeNow += 1;
       maxConcurrentSeen = Math.max(maxConcurrentSeen, activeNow);
-      await new Promise((r) => setTimeout(r, 40));
+      await new Promise((r) => setTimeout(r, 20));
       activeNow -= 1;
+      finishTimestamps.push(Date.now());
       return {
         analysis: makeFakeAnalysis(job.title),
         keyUsed: {
@@ -85,6 +102,7 @@ test('BatchQueueManager runs with concurrency=2, persists batch-queue.json witho
       syncCalls.push({
         jobCount: syncedJobs.filter((j) => Boolean(j.analysis)).length,
         hasRanking: Boolean(ranking),
+        anyQueuedErrorRemaining: syncedJobs.some((j) => Boolean(j.errorMessage)),
       });
       return { ok: true, syncedAt: new Date().toISOString(), jobCount: syncedJobs.length };
     },
@@ -103,6 +121,7 @@ test('BatchQueueManager runs with concurrency=2, persists batch-queue.json witho
     if (!startRes.ok) return;
     assert.equal(startRes.status.active, true);
     assert.equal(startRes.status.total, 4);
+    assert.deepEqual(startRes.status.queuedJobIds, jobs.map((j) => j.id));
 
     // Reject a second overlapping batch with 409
     const dupStart = manager.start({
@@ -124,9 +143,23 @@ test('BatchQueueManager runs with concurrency=2, persists batch-queue.json witho
     assert.equal(finalStatus.cancelled, false);
     assert.ok(finalStatus.finishedAt);
     assert.equal(Object.keys(finalStatus.completedJobsMap).length, 4);
-    assert.equal(maxConcurrentSeen, 2, 'Expected concurrency=2 to run 2 jobs in parallel');
+    assert.equal(maxConcurrentSeen, 1, 'Expected strictly sequential concurrency=1 execution');
+
+    // Verify inter-job cooldown elapsed between consecutive jobs
+    for (let i = 1; i < startTimestamps.length; i += 1) {
+      const gapMs = startTimestamps[i] - finishTimestamps[i - 1];
+      assert.ok(
+        gapMs >= 20,
+        `Expected inter-job cooldown between job #${i} and #${i + 1}, got ${gapMs}ms`
+      );
+    }
+
     assert.ok(syncCalls.length >= 2, 'Expected periodic GlennBot sync every 2 jobs plus completion');
     assert.ok(syncCalls.every((c) => c.hasRanking), 'Expected ranking to be preserved during cloud sync');
+    assert.ok(
+      syncCalls.every((c) => !c.anyQueuedErrorRemaining),
+      'Expected stale errorMessage to be cleared immediately on all queued jobs before first sync'
+    );
 
     // Persisted file exists and NEVER contains backup API key secrets
     const persistedRaw = fs.readFileSync(queueFile, 'utf8');
@@ -146,8 +179,8 @@ test('BatchQueueManager recovers cleanly from per-job timeout without stalling r
 
   const manager = new BatchQueueManager({
     queueFilePath: queueFile,
-    concurrency: 2,
-    staggerMs: 5,
+    concurrency: 1,
+    cooldownMs: 10,
     perJobTimeoutMs: 40,
     analyzeJob: async ({ job, timeoutMs }) => {
       if (job.title === 'Automation Job #2') {
@@ -204,7 +237,7 @@ test('BatchQueueManager cancel() stops cleanly after active job finishes and cra
   const manager = new BatchQueueManager({
     queueFilePath: queueFile,
     concurrency: 1,
-    staggerMs: 0,
+    cooldownMs: 500,
     analyzeJob: async ({ job }) => {
       startedCount += 1;
       await new Promise((r) => setTimeout(r, 45));
@@ -272,8 +305,8 @@ test('Express /api/batch-analyze/start, /status, and /cancel endpoints operate e
   const queueFile = path.join(tmpDir, 'batch-queue.json');
   const queueManager = new BatchQueueManager({
     queueFilePath: queueFile,
-    concurrency: 2,
-    staggerMs: 10,
+    concurrency: 1,
+    cooldownMs: 15,
     analyzeJob: async ({ job }) => {
       await new Promise((r) => setTimeout(r, 35));
       return {

@@ -213,8 +213,8 @@ test('buildRankJobDigest includes Description Length, Easy/Steep tool counts, an
   assert.match(digest, /Description Excerpt: Short spec/);
 });
 
-test('withJobTimeout enforces 90_000ms default, aborts AbortSignal on hung promises, and formats 504 timeout errors', async () => {
-  assert.equal(DEFAULT_ANALYZE_JOB_TIMEOUT_MS, 90_000);
+test('withJobTimeout enforces 180_000ms default, aborts AbortSignal on hung promises, and formats 504 timeout errors', async () => {
+  assert.equal(DEFAULT_ANALYZE_JOB_TIMEOUT_MS, 180_000);
 
   // Fast operation resolves cleanly
   const fastResult = await withJobTimeout(async () => 'ok', 200);

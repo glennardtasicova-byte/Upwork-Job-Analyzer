@@ -33,7 +33,11 @@ import {
   validateAndSanitizeProfilePayload,
   writeServerProfile,
 } from './server/profileStore.ts';
-import { BatchQueueManager } from './server/batchQueueService.ts';
+import {
+  BatchQueueManager,
+  DEFAULT_BATCH_CONCURRENCY,
+  DEFAULT_BATCH_COOLDOWN_MS,
+} from './server/batchQueueService.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -53,6 +57,8 @@ export function createApiApp(options?: {
     new BatchQueueManager({
       queueFilePath:
         options?.batchQueueFilePath ?? path.resolve(process.cwd(), 'data', 'batch-queue.json'),
+      concurrency: DEFAULT_BATCH_CONCURRENCY,
+      cooldownMs: DEFAULT_BATCH_COOLDOWN_MS,
     });
 
   app.set('trust proxy', 1);

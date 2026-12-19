@@ -95,7 +95,7 @@ export function GlobalBatchProgressBanner({
           <span
             data-testid="batch-elapsed-timer"
             className="inline-flex items-center gap-1 font-mono text-[11px] tabular-nums text-cyan-300 bg-cyan-950/50 border border-cyan-900/70 px-2 py-0.5 rounded whitespace-nowrap"
-            title="Live elapsed time on current job (90s auto-timeout protection)"
+            title="Live elapsed time on current job (180s auto-timeout protection)"
           >
             <Clock className="w-3 h-3 text-cyan-400" aria-hidden="true" />
             <span>{formatElapsedSeconds(elapsedSeconds)}</span>

@@ -260,5 +260,6 @@ export interface BatchQueueStatus {
   finishedAt: string | null;
   cancelled?: boolean;
   activeJobs?: BatchActiveJobMeta[];
+  queuedJobIds?: string[];
   lastSyncedAt?: string | null;
 }

@@ -29,8 +29,9 @@ const PRESERVED_FUNNEL_STATUSES: ReadonlySet<JobStatus> = new Set<JobStatus>([
   'Ghosted',
 ]);
 
-export const DEFAULT_BATCH_CONCURRENCY = 2;
-export const DEFAULT_BATCH_STAGGER_MS = 1_000;
+export const DEFAULT_BATCH_CONCURRENCY = 1;
+export const DEFAULT_BATCH_COOLDOWN_MS = 2_000;
+export const DEFAULT_BATCH_STAGGER_MS = 0;
 export const MAX_BATCH_JOB_IDS = 200;
 export const MAX_BATCH_JOBS = 500;
 
@@ -53,6 +54,7 @@ export type BatchSyncJobsFn = (params: {
 export interface BatchQueueManagerOptions {
   queueFilePath?: string;
   concurrency?: number;
+  cooldownMs?: number;
   staggerMs?: number;
   perJobTimeoutMs?: number;
   syncEveryNCompleted?: number;
@@ -88,6 +90,7 @@ function createEmptyBatchStatus(): BatchQueueStatus {
     finishedAt: null,
     cancelled: false,
     activeJobs: [],
+    queuedJobIds: [],
     lastSyncedAt: null,
   };
 }
@@ -98,6 +101,7 @@ function cloneStatus(status: BatchQueueStatus): BatchQueueStatus {
     completedJobsMap: { ...status.completedJobsMap },
     errorsMap: { ...status.errorsMap },
     activeJobs: status.activeJobs ? status.activeJobs.map((item) => ({ ...item })) : [],
+    queuedJobIds: status.queuedJobIds ? [...status.queuedJobIds] : [],
   };
 }
 
@@ -116,16 +120,10 @@ function sanitizeJobForStorage(raw: JobRow): JobRow {
   };
 }
 
-function sleep(ms: number): Promise<void> {
-  if (ms <= 0) return Promise.resolve();
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
-}
-
 export class BatchQueueManager {
   private readonly queueFilePath: string;
   private readonly concurrency: number;
+  private readonly cooldownMs: number;
   private readonly staggerMs: number;
   private readonly perJobTimeoutMs: number;
   private readonly syncEveryNCompleted: number;
@@ -136,11 +134,13 @@ export class BatchQueueManager {
   private cancelRequested = false;
   private activeRunPromise: Promise<void> | null = null;
   private syncChain: Promise<void> = Promise.resolve();
+  private cancelWakeups = new Set<() => void>();
 
   constructor(options?: BatchQueueManagerOptions) {
     this.queueFilePath =
       options?.queueFilePath ?? path.resolve(process.cwd(), 'data', 'batch-queue.json');
     this.concurrency = Math.max(1, Math.min(4, options?.concurrency ?? DEFAULT_BATCH_CONCURRENCY));
+    this.cooldownMs = Math.max(0, options?.cooldownMs ?? DEFAULT_BATCH_COOLDOWN_MS);
     this.staggerMs = Math.max(0, options?.staggerMs ?? DEFAULT_BATCH_STAGGER_MS);
     this.perJobTimeoutMs = Math.max(10, options?.perJobTimeoutMs ?? DEFAULT_ANALYZE_JOB_TIMEOUT_MS);
     this.syncEveryNCompleted = Math.max(1, options?.syncEveryNCompleted ?? 2);
@@ -148,6 +148,19 @@ export class BatchQueueManager {
     this.syncJobs = options?.syncJobs ?? syncJobsToGlennBot;
 
     this.state = this.loadPersistedState();
+  }
+
+  private waitCancellable(ms: number): Promise<void> {
+    if (ms <= 0 || this.cancelRequested) return Promise.resolve();
+    return new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        this.cancelWakeups.delete(done);
+        resolve();
+      };
+      const timer = setTimeout(done, ms);
+      this.cancelWakeups.add(done);
+    });
   }
 
   private loadPersistedState(): BatchQueueStatus {
@@ -191,6 +204,7 @@ export class BatchQueueManager {
               : null,
         cancelled: Boolean(parsed.cancelled),
         activeJobs: [],
+        queuedJobIds: [],
         lastSyncedAt: typeof parsed.lastSyncedAt === 'string' ? parsed.lastSyncedAt : null,
       };
 
@@ -225,6 +239,7 @@ export class BatchQueueManager {
         finishedAt: targetState.finishedAt,
         cancelled: Boolean(targetState.cancelled),
         activeJobs: targetState.activeJobs ?? [],
+        queuedJobIds: targetState.queuedJobIds ?? [],
         lastSyncedAt: targetState.lastSyncedAt ?? null,
       };
       const tmpPath = `${this.queueFilePath}.${process.pid}.${Date.now()}.${Math.random()
@@ -249,6 +264,9 @@ export class BatchQueueManager {
     if (this.state.active) {
       this.cancelRequested = true;
       this.state.cancelled = true;
+      for (const wakeup of Array.from(this.cancelWakeups)) {
+        wakeup();
+      }
       this.persistState();
     }
     return this.getStatus();
@@ -322,6 +340,14 @@ export class BatchQueueManager {
       };
     }
 
+    // Immediately clear any previous errorMessage on queued jobs so retries start clean
+    for (const id of queueIds) {
+      const queuedJob = jobById.get(id);
+      if (queuedJob) {
+        delete queuedJob.errorMessage;
+      }
+    }
+
     const batchId = `batch-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
     const startedAt = new Date().toISOString();
     const firstJob = jobById.get(queueIds[0])!;
@@ -342,6 +368,7 @@ export class BatchQueueManager {
       finishedAt: null,
       cancelled: false,
       activeJobs: [],
+      queuedJobIds: [...queueIds],
       lastSyncedAt: null,
     };
     this.persistState();
@@ -424,7 +451,7 @@ export class BatchQueueManager {
 
     const runWorker = async (workerIdx: number) => {
       if (workerIdx > 0 && this.staggerMs > 0) {
-        await sleep(workerIdx * this.staggerMs);
+        await this.waitCancellable(workerIdx * this.staggerMs);
         if (this.cancelRequested) return;
       }
 
@@ -495,6 +522,11 @@ export class BatchQueueManager {
           refreshCurrentPointers();
           this.persistState();
         }
+
+        // Cool down between consecutive jobs so a single GEMINI_API_KEY is never throttled
+        if (!this.cancelRequested && nextIndex < queueIds.length && this.cooldownMs > 0) {
+          await this.waitCancellable(this.cooldownMs);
+        }
       }
     };
 
@@ -511,6 +543,7 @@ export class BatchQueueManager {
       inFlight.clear();
       this.state.active = false;
       this.state.activeJobs = [];
+      this.state.queuedJobIds = [];
       this.state.currentJobId = null;
       this.state.currentJobTitle = null;
       this.state.currentJobStartedAt = null;

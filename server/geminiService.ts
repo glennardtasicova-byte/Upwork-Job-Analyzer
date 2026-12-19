@@ -28,7 +28,7 @@ import {
 
 const keyCooldownStore = new KeyCooldownStore();
 
-export const DEFAULT_ANALYZE_JOB_TIMEOUT_MS = 90_000;
+export const DEFAULT_ANALYZE_JOB_TIMEOUT_MS = 180_000;
 
 export class JobAnalysisTimeoutError extends Error {
   statusCode = 504;
@@ -158,12 +158,13 @@ function parseJsonSafely(text: string | undefined): Record<string, unknown> {
 async function withTransientServerRetry<T>(
   fn: () => Promise<T>,
   maxRetries = 1,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  timeoutMs = DEFAULT_ANALYZE_JOB_TIMEOUT_MS
 ): Promise<T> {
   let lastError: unknown;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     if (signal?.aborted) {
-      throw new JobAnalysisTimeoutError(DEFAULT_ANALYZE_JOB_TIMEOUT_MS);
+      throw new JobAnalysisTimeoutError(timeoutMs);
     }
     try {
       return await fn();
@@ -600,7 +601,8 @@ Audit EVERY named tool/platform strictly against the candidate's Core Tech Stack
                 },
               }),
             1,
-            signal
+            signal,
+            timeoutMs
           );
           const parsed = parseJsonSafely(response.text);
           return normalizeJobAnalysis(parsed, model);

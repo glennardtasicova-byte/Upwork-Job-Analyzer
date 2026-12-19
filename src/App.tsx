@@ -815,10 +815,20 @@ export default function App() {
   async function runBatchAnalysis(jobIds: string[]) {
     if (jobIds.length === 0 || serverBatchStatus?.active) return;
 
+    const queuedIdSet = new Set(jobIds);
+    const cleanedJobs = jobsRef.current.map((j) =>
+      queuedIdSet.has(j.id) && j.errorMessage ? { ...j, errorMessage: undefined } : j
+    );
+    setJobs((prev) =>
+      prev.map((j) =>
+        queuedIdSet.has(j.id) && j.errorMessage ? { ...j, errorMessage: undefined } : j
+      )
+    );
+
     try {
       const result = await startServerBatchAnalysis({
         jobIds,
-        jobs: jobsRef.current,
+        jobs: cleanedJobs,
         ranking: rankingRef.current,
         profile: profileRef.current,
         backupApiKeys: toEnabledBackupPayloads(backupKeysRef.current),
@@ -854,7 +864,7 @@ export default function App() {
     try {
       const result = await cancelServerBatchAnalysis();
       applyServerBatchStatus(result.status);
-      showNotice('Cancellation requested — server worker will stop after current job(s) finish.');
+      showNotice('Cancellation requested — server worker will stop after the current job finishes.');
     } catch (err: unknown) {
       setIsCancellingBatch(false);
       if (err instanceof ApiRequestError && err.status === 401) {
