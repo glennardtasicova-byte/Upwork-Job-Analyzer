@@ -33,6 +33,7 @@ import {
   validateAndSanitizeProfilePayload,
   writeServerProfile,
 } from './server/profileStore.ts';
+import { BatchQueueManager } from './server/batchQueueService.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -40,14 +41,22 @@ const __dirname = path.dirname(__filename);
 export function createApiApp(options?: {
   getAuthConfig?: () => AuthGateConfig;
   profileFilePath?: string;
+  batchQueueFilePath?: string;
+  batchQueueManager?: BatchQueueManager;
 }): express.Express {
   const app = express();
   const getAuthConfig = options?.getAuthConfig ?? (() => resolveAuthGateConfig(process.env));
   const profileFilePath =
     options?.profileFilePath ?? path.resolve(process.cwd(), 'data', 'profile.json');
+  const batchQueue =
+    options?.batchQueueManager ??
+    new BatchQueueManager({
+      queueFilePath:
+        options?.batchQueueFilePath ?? path.resolve(process.cwd(), 'data', 'batch-queue.json'),
+    });
 
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '2mb' }));
+  app.use(express.json({ limit: '6mb' }));
 
   // Lightweight in-memory brute-force guard for passcode login attempts (per IP)
   const failedAttemptsByIp = new Map<string, { count: number; resetAt: number }>();
@@ -266,6 +275,58 @@ export function createApiApp(options?: {
         keyFailures: formatted.keyFailures ?? [],
       });
     }
+  });
+
+  // Resilient Server-Side Background Batch Queue (persisted to ./data/batch-queue.json, auto-synced to Jobs.xlsx)
+  app.post('/api/batch-analyze/start', (req, res) => {
+    const body = (req.body ?? {}) as {
+      jobIds?: unknown;
+      jobs?: unknown;
+      ranking?: unknown;
+      profile?: unknown;
+      backupApiKeys?: unknown;
+    };
+
+    const validatedProfile = validateAndSanitizeProfilePayload(body.profile);
+    if (!validatedProfile.ok) {
+      res.status(400).json({ ok: false, error: validatedProfile.error });
+      return;
+    }
+
+    const result = batchQueue.start({
+      jobIds: Array.isArray(body.jobIds) ? (body.jobIds as string[]) : [],
+      jobs: Array.isArray(body.jobs) ? (body.jobs as JobRow[]) : [],
+      ranking:
+        body.ranking && typeof body.ranking === 'object'
+          ? (body.ranking as PriorityRankingResult)
+          : null,
+      profile: validatedProfile.profile,
+      backupApiKeys: body.backupApiKeys,
+    });
+
+    if (!result.ok) {
+      res.status(result.statusCode).json({
+        ok: false,
+        error: result.error,
+        ...(result.status ? { status: result.status } : {}),
+      });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      batchId: result.batchId,
+      status: result.status,
+    });
+  });
+
+  app.get('/api/batch-analyze/status', (_req, res) => {
+    res.json(batchQueue.getStatus());
+  });
+
+  app.post('/api/batch-analyze/cancel', (_req, res) => {
+    const status = batchQueue.cancel();
+    res.json({ ok: true, status });
   });
 
   // Cross-Job Final Priority Ranker (strictly uses GEMINI_RANKING_MODEL || GEMINI_MODEL from .env + automatic multi-key failover)

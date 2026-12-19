@@ -239,4 +239,26 @@ export interface GlennBotSyncResponse {
   message?: string;
 }
 
+export interface BatchActiveJobMeta {
+  jobId: string;
+  title: string;
+  startedAt: string;
+}
 
+export interface BatchQueueStatus {
+  active: boolean;
+  batchId: string | null;
+  total: number;
+  completed: number;
+  failed: number;
+  currentJobId: string | null;
+  currentJobTitle: string | null;
+  currentJobStartedAt: string | null;
+  startedAt: string | null;
+  completedJobsMap: Record<string, JobAnalysis>;
+  errorsMap: Record<string, string>;
+  finishedAt: string | null;
+  cancelled?: boolean;
+  activeJobs?: BatchActiveJobMeta[];
+  lastSyncedAt?: string | null;
+}

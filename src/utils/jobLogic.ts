@@ -961,5 +961,108 @@ export function deduplicateImportedJobs(
   return { uniqueIncoming, duplicateCount };
 }
 
+const PRESERVED_BATCH_FUNNEL_STATUSES: ReadonlySet<JobStatus> = new Set<JobStatus>([
+  'Applied',
+  'Viewed',
+  'Interviewing',
+  'Won',
+  'Skipped',
+  'Ghosted',
+]);
+
+/**
+ * Idempotently merges server-side batch queue progress (completed analyses, per-job errors,
+ * and active in-flight rows) into the client jobs array without unnecessary array cloning.
+ */
+export function mergeBatchStatusIntoJobs(
+  prevJobs: JobRow[],
+  batchStatus: {
+    active: boolean;
+    batchId: string | null;
+    completedJobsMap: Record<string, JobAnalysis>;
+    errorsMap: Record<string, string>;
+    activeJobs?: Array<{ jobId: string }>;
+    currentJobId?: string | null;
+  } | null
+): { jobs: JobRow[]; changed: boolean } {
+  if (!batchStatus || !batchStatus.batchId || prevJobs.length === 0) {
+    return { jobs: prevJobs, changed: false };
+  }
+
+  const activeIds = new Set<string>();
+  if (batchStatus.active) {
+    for (const item of batchStatus.activeJobs ?? []) {
+      if (item?.jobId) activeIds.add(item.jobId);
+    }
+    if (batchStatus.currentJobId) {
+      activeIds.add(batchStatus.currentJobId);
+    }
+  }
+
+  let changed = false;
+  const nextJobs = prevJobs.map((job) => {
+    const completedAnalysis = batchStatus.completedJobsMap[job.id];
+    if (completedAnalysis) {
+      const targetStatus: JobStatus = PRESERVED_BATCH_FUNNEL_STATUSES.has(job.status)
+        ? job.status
+        : 'Analyzed';
+      const alreadySynced =
+        job.analysis?.analyzedAt === completedAnalysis.analyzedAt &&
+        job.status === targetStatus &&
+        !job.errorMessage;
+      if (alreadySynced) return job;
+      changed = true;
+      return {
+        ...job,
+        analysis: completedAnalysis,
+        status: targetStatus,
+        errorMessage: undefined,
+      };
+    }
+
+    const errorMessage = batchStatus.errorsMap[job.id];
+    if (errorMessage) {
+      const targetStatus: JobStatus =
+        job.status === 'Analyzing...'
+          ? job.analysis
+            ? 'Analyzed'
+            : 'Pending'
+          : job.status;
+      if (job.errorMessage === errorMessage && job.status === targetStatus) {
+        return job;
+      }
+      changed = true;
+      return {
+        ...job,
+        status: targetStatus,
+        errorMessage,
+      };
+    }
+
+    if (batchStatus.active && activeIds.has(job.id)) {
+      if (job.status === 'Analyzing...' && !job.errorMessage) return job;
+      changed = true;
+      return {
+        ...job,
+        status: 'Analyzing...' as const,
+        errorMessage: undefined,
+      };
+    }
+
+    if (!batchStatus.active && job.status === 'Analyzing...') {
+      changed = true;
+      return {
+        ...job,
+        status: job.analysis ? ('Analyzed' as const) : ('Pending' as const),
+      };
+    }
+
+    return job;
+  });
+
+  return { jobs: changed ? nextJobs : prevJobs, changed };
+}
+
+
 
 

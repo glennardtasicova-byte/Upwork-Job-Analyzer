@@ -1,0 +1,522 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import type {
+  BatchActiveJobMeta,
+  BatchQueueStatus,
+  CandidateProfile,
+  JobAnalysis,
+  JobRow,
+  JobStatus,
+  KeyFailureSummary,
+  KeyUsedMeta,
+  PriorityRankingResult,
+} from '../src/types/jobs.ts';
+import {
+  DEFAULT_ANALYZE_JOB_TIMEOUT_MS,
+  analyzeSingleJob,
+  formatGeminiError,
+} from './geminiService.ts';
+import { syncJobsToGlennBot } from './glennbotSyncService.ts';
+import { sanitizeSecretFromText } from './keyPool.ts';
+
+const PRESERVED_FUNNEL_STATUSES: ReadonlySet<JobStatus> = new Set<JobStatus>([
+  'Applied',
+  'Viewed',
+  'Interviewing',
+  'Won',
+  'Skipped',
+  'Ghosted',
+]);
+
+export const DEFAULT_BATCH_CONCURRENCY = 2;
+export const DEFAULT_BATCH_STAGGER_MS = 1_000;
+export const MAX_BATCH_JOB_IDS = 200;
+export const MAX_BATCH_JOBS = 500;
+
+export type BatchAnalyzeJobFn = (params: {
+  job: Pick<JobRow, 'title' | 'description' | 'url' | 'budget' | 'clientNotes'>;
+  profile: CandidateProfile;
+  backupApiKeys?: unknown;
+  timeoutMs?: number;
+}) => Promise<{
+  analysis: JobAnalysis;
+  keyUsed: KeyUsedMeta;
+  keyFailures: KeyFailureSummary[];
+}>;
+
+export type BatchSyncJobsFn = (params: {
+  jobs: JobRow[];
+  ranking: PriorityRankingResult | null;
+}) => Promise<{ ok: boolean; syncedAt?: string; jobCount?: number; message?: string }>;
+
+export interface BatchQueueManagerOptions {
+  queueFilePath?: string;
+  concurrency?: number;
+  staggerMs?: number;
+  perJobTimeoutMs?: number;
+  syncEveryNCompleted?: number;
+  analyzeJob?: BatchAnalyzeJobFn;
+  syncJobs?: BatchSyncJobsFn;
+}
+
+export interface StartBatchRequest {
+  jobIds: string[];
+  jobs: JobRow[];
+  ranking?: PriorityRankingResult | null;
+  profile: CandidateProfile;
+  backupApiKeys?: unknown;
+}
+
+export type StartBatchResult =
+  | { ok: true; batchId: string; status: BatchQueueStatus }
+  | { ok: false; statusCode: number; error: string; status?: BatchQueueStatus };
+
+function createEmptyBatchStatus(): BatchQueueStatus {
+  return {
+    active: false,
+    batchId: null,
+    total: 0,
+    completed: 0,
+    failed: 0,
+    currentJobId: null,
+    currentJobTitle: null,
+    currentJobStartedAt: null,
+    startedAt: null,
+    completedJobsMap: {},
+    errorsMap: {},
+    finishedAt: null,
+    cancelled: false,
+    activeJobs: [],
+    lastSyncedAt: null,
+  };
+}
+
+function cloneStatus(status: BatchQueueStatus): BatchQueueStatus {
+  return {
+    ...status,
+    completedJobsMap: { ...status.completedJobsMap },
+    errorsMap: { ...status.errorsMap },
+    activeJobs: status.activeJobs ? status.activeJobs.map((item) => ({ ...item })) : [],
+  };
+}
+
+function sanitizeJobForStorage(raw: JobRow): JobRow {
+  return {
+    id: String(raw.id).slice(0, 120),
+    title: String(raw.title ?? '').slice(0, 300),
+    description: String(raw.description ?? '').slice(0, 20000),
+    url: typeof raw.url === 'string' ? raw.url.slice(0, 1000) : '',
+    budget: typeof raw.budget === 'string' ? raw.budget.slice(0, 200) : '',
+    clientNotes: typeof raw.clientNotes === 'string' ? raw.clientNotes.slice(0, 1000) : '',
+    status: raw.status || 'Pending',
+    createdAt: typeof raw.createdAt === 'string' && raw.createdAt ? raw.createdAt : new Date().toISOString(),
+    ...(raw.analysis ? { analysis: raw.analysis } : {}),
+    ...(typeof raw.errorMessage === 'string' && raw.errorMessage ? { errorMessage: raw.errorMessage.slice(0, 500) } : {}),
+  };
+}
+
+function sleep(ms: number): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+export class BatchQueueManager {
+  private readonly queueFilePath: string;
+  private readonly concurrency: number;
+  private readonly staggerMs: number;
+  private readonly perJobTimeoutMs: number;
+  private readonly syncEveryNCompleted: number;
+  private readonly analyzeJob: BatchAnalyzeJobFn;
+  private readonly syncJobs: BatchSyncJobsFn;
+
+  private state: BatchQueueStatus;
+  private cancelRequested = false;
+  private activeRunPromise: Promise<void> | null = null;
+  private syncChain: Promise<void> = Promise.resolve();
+
+  constructor(options?: BatchQueueManagerOptions) {
+    this.queueFilePath =
+      options?.queueFilePath ?? path.resolve(process.cwd(), 'data', 'batch-queue.json');
+    this.concurrency = Math.max(1, Math.min(4, options?.concurrency ?? DEFAULT_BATCH_CONCURRENCY));
+    this.staggerMs = Math.max(0, options?.staggerMs ?? DEFAULT_BATCH_STAGGER_MS);
+    this.perJobTimeoutMs = Math.max(10, options?.perJobTimeoutMs ?? DEFAULT_ANALYZE_JOB_TIMEOUT_MS);
+    this.syncEveryNCompleted = Math.max(1, options?.syncEveryNCompleted ?? 2);
+    this.analyzeJob = options?.analyzeJob ?? analyzeSingleJob;
+    this.syncJobs = options?.syncJobs ?? syncJobsToGlennBot;
+
+    this.state = this.loadPersistedState();
+  }
+
+  private loadPersistedState(): BatchQueueStatus {
+    try {
+      if (!fs.existsSync(this.queueFilePath)) {
+        return createEmptyBatchStatus();
+      }
+      const rawText = fs.readFileSync(this.queueFilePath, 'utf8');
+      const parsed = JSON.parse(rawText) as Partial<BatchQueueStatus>;
+      if (!parsed || typeof parsed !== 'object') {
+        return createEmptyBatchStatus();
+      }
+
+      const hydrated: BatchQueueStatus = {
+        active: false, // Server restarted — no in-process workers survive a restart
+        batchId: typeof parsed.batchId === 'string' ? parsed.batchId : null,
+        total: typeof parsed.total === 'number' && Number.isFinite(parsed.total) ? parsed.total : 0,
+        completed:
+          typeof parsed.completed === 'number' && Number.isFinite(parsed.completed)
+            ? parsed.completed
+            : 0,
+        failed:
+          typeof parsed.failed === 'number' && Number.isFinite(parsed.failed) ? parsed.failed : 0,
+        currentJobId: null,
+        currentJobTitle: null,
+        currentJobStartedAt: null,
+        startedAt: typeof parsed.startedAt === 'string' ? parsed.startedAt : null,
+        completedJobsMap:
+          parsed.completedJobsMap && typeof parsed.completedJobsMap === 'object'
+            ? (parsed.completedJobsMap as Record<string, JobAnalysis>)
+            : {},
+        errorsMap:
+          parsed.errorsMap && typeof parsed.errorsMap === 'object'
+            ? (parsed.errorsMap as Record<string, string>)
+            : {},
+        finishedAt:
+          typeof parsed.finishedAt === 'string'
+            ? parsed.finishedAt
+            : parsed.active
+              ? new Date().toISOString()
+              : null,
+        cancelled: Boolean(parsed.cancelled),
+        activeJobs: [],
+        lastSyncedAt: typeof parsed.lastSyncedAt === 'string' ? parsed.lastSyncedAt : null,
+      };
+
+      // If previous run was interrupted mid-flight by a process restart, persist clean idle status
+      if (parsed.active) {
+        this.persistState(hydrated);
+      }
+
+      return hydrated;
+    } catch {
+      return createEmptyBatchStatus();
+    }
+  }
+
+  private persistState(targetState: BatchQueueStatus = this.state): void {
+    try {
+      const dir = path.dirname(this.queueFilePath);
+      fs.mkdirSync(dir, { recursive: true });
+      // Explicitly serialize ONLY non-secret status fields (never persist backupApiKeys)
+      const safePayload: BatchQueueStatus = {
+        active: targetState.active,
+        batchId: targetState.batchId,
+        total: targetState.total,
+        completed: targetState.completed,
+        failed: targetState.failed,
+        currentJobId: targetState.currentJobId,
+        currentJobTitle: targetState.currentJobTitle,
+        currentJobStartedAt: targetState.currentJobStartedAt,
+        startedAt: targetState.startedAt,
+        completedJobsMap: targetState.completedJobsMap,
+        errorsMap: targetState.errorsMap,
+        finishedAt: targetState.finishedAt,
+        cancelled: Boolean(targetState.cancelled),
+        activeJobs: targetState.activeJobs ?? [],
+        lastSyncedAt: targetState.lastSyncedAt ?? null,
+      };
+      const tmpPath = `${this.queueFilePath}.${process.pid}.${Date.now()}.${Math.random()
+        .toString(36)
+        .slice(2, 6)}.tmp`;
+      fs.writeFileSync(tmpPath, JSON.stringify(safePayload, null, 2), 'utf8');
+      fs.renameSync(tmpPath, this.queueFilePath);
+    } catch {
+      // Non-fatal: keep in-memory progress running even if disk write briefly fails
+    }
+  }
+
+  getStatus(): BatchQueueStatus {
+    return cloneStatus(this.state);
+  }
+
+  waitForIdle(): Promise<void> {
+    return this.activeRunPromise ?? Promise.resolve();
+  }
+
+  cancel(): BatchQueueStatus {
+    if (this.state.active) {
+      this.cancelRequested = true;
+      this.state.cancelled = true;
+      this.persistState();
+    }
+    return this.getStatus();
+  }
+
+  start(req: StartBatchRequest): StartBatchResult {
+    if (this.state.active) {
+      return {
+        ok: false,
+        statusCode: 409,
+        error: 'A server-side batch analysis is already running.',
+        status: this.getStatus(),
+      };
+    }
+
+    if (!Array.isArray(req.jobIds) || req.jobIds.length === 0) {
+      return {
+        ok: false,
+        statusCode: 400,
+        error: 'Provide at least one jobId to start batch analysis.',
+      };
+    }
+
+    if (req.jobIds.length > MAX_BATCH_JOB_IDS) {
+      return {
+        ok: false,
+        statusCode: 400,
+        error: `Batch queue supports up to ${MAX_BATCH_JOB_IDS} jobs per run.`,
+      };
+    }
+
+    if (!Array.isArray(req.jobs) || req.jobs.length === 0) {
+      return {
+        ok: false,
+        statusCode: 400,
+        error: 'Workspace jobs array is required to start batch analysis.',
+      };
+    }
+
+    if (req.jobs.length > MAX_BATCH_JOBS) {
+      return {
+        ok: false,
+        statusCode: 400,
+        error: `Batch workspace payload supports up to ${MAX_BATCH_JOBS} jobs.`,
+      };
+    }
+
+    const workingJobs = req.jobs
+      .filter((item): item is JobRow => Boolean(item && typeof item === 'object' && typeof item.id === 'string' && item.id.trim()))
+      .map(sanitizeJobForStorage);
+
+    const jobById = new Map(workingJobs.map((j) => [j.id, j]));
+    const seenIds = new Set<string>();
+    const queueIds: string[] = [];
+
+    for (const rawId of req.jobIds) {
+      if (typeof rawId !== 'string') continue;
+      const id = rawId.trim();
+      if (!id || seenIds.has(id)) continue;
+      const found = jobById.get(id);
+      if (!found || !found.title.trim() || !found.description.trim()) continue;
+      seenIds.add(id);
+      queueIds.push(id);
+    }
+
+    if (queueIds.length === 0) {
+      return {
+        ok: false,
+        statusCode: 400,
+        error: 'No valid jobs with both title and description were found for batch analysis.',
+      };
+    }
+
+    const batchId = `batch-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+    const startedAt = new Date().toISOString();
+    const firstJob = jobById.get(queueIds[0])!;
+
+    this.cancelRequested = false;
+    this.state = {
+      active: true,
+      batchId,
+      total: queueIds.length,
+      completed: 0,
+      failed: 0,
+      currentJobId: firstJob.id,
+      currentJobTitle: firstJob.title,
+      currentJobStartedAt: startedAt,
+      startedAt,
+      completedJobsMap: {},
+      errorsMap: {},
+      finishedAt: null,
+      cancelled: false,
+      activeJobs: [],
+      lastSyncedAt: null,
+    };
+    this.persistState();
+
+    const safeRanking =
+      req.ranking && typeof req.ranking === 'object' && Array.isArray(req.ranking.rankedJobs)
+        ? req.ranking
+        : null;
+
+    // Keep backupApiKeys strictly in RAM for this run only — never written to disk
+    const ephemeralBackupKeys = req.backupApiKeys;
+
+    this.activeRunPromise = this.runQueue({
+      queueIds,
+      workingJobs,
+      jobById,
+      ranking: safeRanking,
+      profile: req.profile,
+      backupApiKeys: ephemeralBackupKeys,
+    }).finally(() => {
+      this.activeRunPromise = null;
+    });
+
+    return {
+      ok: true,
+      batchId,
+      status: this.getStatus(),
+    };
+  }
+
+  private async runQueue(params: {
+    queueIds: string[];
+    workingJobs: JobRow[];
+    jobById: Map<string, JobRow>;
+    ranking: PriorityRankingResult | null;
+    profile: CandidateProfile;
+    backupApiKeys?: unknown;
+  }): Promise<void> {
+    const { queueIds, workingJobs, jobById, ranking, profile, backupApiKeys } = params;
+    const inFlight = new Map<string, BatchActiveJobMeta>();
+    let nextIndex = 0;
+    let completedSinceLastSync = 0;
+    const syncThreshold = queueIds.length <= 2 ? 1 : this.syncEveryNCompleted;
+
+    const refreshCurrentPointers = () => {
+      const activeList = Array.from(inFlight.values()).sort((a, b) =>
+        a.startedAt.localeCompare(b.startedAt)
+      );
+      this.state.activeJobs = activeList;
+      if (activeList.length > 0) {
+        this.state.currentJobId = activeList[0].jobId;
+        this.state.currentJobTitle = activeList[0].title;
+        this.state.currentJobStartedAt = activeList[0].startedAt;
+      } else {
+        this.state.currentJobId = null;
+        this.state.currentJobTitle = null;
+        this.state.currentJobStartedAt = null;
+      }
+    };
+
+    const triggerCloudSync = () => {
+      const snapshotJobs = workingJobs.map((j) => ({ ...j }));
+      this.syncChain = this.syncChain
+        .then(async () => {
+          const res = await this.syncJobs({
+            jobs: snapshotJobs,
+            ranking,
+          });
+          if (res?.ok) {
+            this.state.lastSyncedAt = res.syncedAt ?? new Date().toISOString();
+            this.persistState();
+          }
+        })
+        .catch(() => {
+          // Best-effort sync: never interrupt batch analysis if GlennBot is offline/unconfigured
+        });
+    };
+
+    const workerCount = Math.min(this.concurrency, queueIds.length);
+
+    const runWorker = async (workerIdx: number) => {
+      if (workerIdx > 0 && this.staggerMs > 0) {
+        await sleep(workerIdx * this.staggerMs);
+        if (this.cancelRequested) return;
+      }
+
+      while (!this.cancelRequested) {
+        const idx = nextIndex;
+        nextIndex += 1;
+        if (idx >= queueIds.length) break;
+
+        const jobId = queueIds[idx];
+        const targetJob = jobById.get(jobId);
+        if (!targetJob) continue;
+
+        const prevStatus: JobStatus = PRESERVED_FUNNEL_STATUSES.has(targetJob.status)
+          ? targetJob.status
+          : 'Pending';
+
+        const jobStartedAt = new Date().toISOString();
+        inFlight.set(jobId, {
+          jobId,
+          title: targetJob.title,
+          startedAt: jobStartedAt,
+        });
+        refreshCurrentPointers();
+        this.persistState();
+
+        try {
+          const result = await this.analyzeJob({
+            job: {
+              title: targetJob.title,
+              description: targetJob.description,
+              url: targetJob.url,
+              budget: targetJob.budget,
+              clientNotes: targetJob.clientNotes,
+            },
+            profile,
+            backupApiKeys,
+            timeoutMs: this.perJobTimeoutMs,
+          });
+
+          this.state.completedJobsMap[jobId] = result.analysis;
+          delete this.state.errorsMap[jobId];
+          this.state.completed += 1;
+
+          // Mutate workingJobs in place for periodic GlennBot Jobs.xlsx sync
+          targetJob.analysis = result.analysis;
+          targetJob.status = PRESERVED_FUNNEL_STATUSES.has(prevStatus) ? prevStatus : 'Analyzed';
+          delete targetJob.errorMessage;
+
+          completedSinceLastSync += 1;
+          if (completedSinceLastSync >= syncThreshold) {
+            completedSinceLastSync = 0;
+            triggerCloudSync();
+          }
+        } catch (err: unknown) {
+          const formatted = formatGeminiError(err);
+          const safeMessage = sanitizeSecretFromText(
+            formatted.message || 'Failed to analyze job.'
+          ).slice(0, 400);
+
+          this.state.errorsMap[jobId] = safeMessage;
+          this.state.failed += 1;
+
+          targetJob.status =
+            targetJob.analysis && prevStatus === 'Pending' ? 'Analyzed' : prevStatus;
+          targetJob.errorMessage = safeMessage;
+        } finally {
+          inFlight.delete(jobId);
+          refreshCurrentPointers();
+          this.persistState();
+        }
+      }
+    };
+
+    try {
+      await Promise.all(Array.from({ length: workerCount }, (_, idx) => runWorker(idx)));
+
+      // Final guaranteed sync of any completed rows not yet flushed to GlennBot Jobs.xlsx
+      if (this.state.completed > 0 && (completedSinceLastSync > 0 || !this.state.lastSyncedAt)) {
+        completedSinceLastSync = 0;
+        triggerCloudSync();
+      }
+      await this.syncChain;
+    } finally {
+      inFlight.clear();
+      this.state.active = false;
+      this.state.activeJobs = [];
+      this.state.currentJobId = null;
+      this.state.currentJobTitle = null;
+      this.state.currentJobStartedAt = null;
+      this.state.cancelled = this.cancelRequested;
+      this.state.finishedAt = new Date().toISOString();
+      this.persistState();
+    }
+  }
+}

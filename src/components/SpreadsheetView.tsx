@@ -14,7 +14,6 @@ import {
   Plus,
   RefreshCw,
   Search,
-  Square,
   Trash2,
   Trophy,
   X,
@@ -517,43 +516,7 @@ export function SpreadsheetView({
         </div>
       )}
 
-      {/* Sequential Batch Progress Bar */}
-      {batchProgress.active && (
-        <div
-          role="status"
-          className="p-4 bg-[#0F1520] border border-cyan-800/70 rounded-lg space-y-2.5"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="flex items-center gap-2 text-cyan-200 font-medium">
-              <Loader2 className="w-4 h-4 animate-spin text-cyan-400" aria-hidden="true" />
-              <span>
-                Analyzing job {batchProgress.currentIndex} of {batchProgress.total} with{' '}
-                <span className="font-mono">{modelConfig.analysisModel}</span>:
-              </span>
-              <span className="text-slate-100 truncate max-w-md">{batchProgress.currentTitle}</span>
-            </div>
-            <button
-              type="button"
-              onClick={onCancelBatch}
-              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-rose-200 bg-rose-950/70 hover:bg-rose-900 border border-rose-800/80 rounded cursor-pointer"
-            >
-              <Square className="w-3 h-3" aria-hidden="true" />
-              <span>Stop Queue</span>
-            </button>
-          </div>
-          <div className="h-1.5 w-full bg-slate-800 rounded-full overflow-hidden">
-            <div
-              className="h-full bg-cyan-400 transition-all duration-300"
-              style={{
-                width: `${Math.max(
-                  6,
-                  Math.round((batchProgress.currentIndex / Math.max(1, batchProgress.total)) * 100)
-                )}%`,
-              }}
-            />
-          </div>
-        </div>
-      )}
+      {/* Batch progress is shown globally below TopBar across all tabs */}
 
       {/* Retry failed rows bar with 1-click Add Backup API Key shortcut */}
       {!batchProgress.active && failedJobs.length > 0 && (

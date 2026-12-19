@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { TopBar, type ActiveTab } from './components/TopBar';
+import { GlobalBatchProgressBanner } from './components/GlobalBatchProgressBanner';
 import { KpiStrip } from './components/KpiStrip';
 import { SpreadsheetView } from './components/SpreadsheetView';
 import { PriorityLeaderboardView } from './components/PriorityLeaderboardView';
@@ -12,6 +13,7 @@ import type { PendingImportState } from './components/WorkspaceModals';
 import { DEFAULT_PROFILE } from './data/defaultProfile';
 import type {
   BackupApiKeyItem,
+  BatchQueueStatus,
   CandidateProfile,
   CloudSyncStatus,
   JobRow,
@@ -29,6 +31,7 @@ import {
   findDuplicateJobByUrl,
   findDuplicateUrlGroups,
   generateJobId,
+  mergeBatchStatusIntoJobs,
   migrateProfileIfStale,
   planPendingBatchWithDuplicateGuard,
   pruneRankingForDeletedJobs,
@@ -37,8 +40,10 @@ import {
 import { exportJobsToXlsx, parseImportedWorkbook } from './utils/excelEngine';
 import {
   ApiRequestError,
+  cancelServerBatchAnalysis,
   fetchAuthStatus,
   fetchGlennBotJobs,
+  fetchServerBatchStatus,
   fetchServerHealth,
   fetchServerModelConfig,
   fetchServerProfile,
@@ -46,6 +51,7 @@ import {
   requestJobAnalysis,
   requestPriorityRanking,
   saveServerProfile,
+  startServerBatchAnalysis,
   syncGlennBotJobs,
 } from './services/api';
 import {
@@ -139,13 +145,10 @@ export default function App() {
   const [inspectedJobId, setInspectedJobId] = useState<string | null>(null);
   const [isQuickAddOpen, setIsQuickAddOpen] = useState(false);
 
-  const [batchProgress, setBatchProgress] = useState({
-    active: false,
-    currentIndex: 0,
-    total: 0,
-    currentTitle: '',
-  });
-  const cancelBatchRef = useRef(false);
+  const [serverBatchStatus, setServerBatchStatus] = useState<BatchQueueStatus | null>(null);
+  const [isCancellingBatch, setIsCancellingBatch] = useState(false);
+  const wasBatchActiveRef = useRef<boolean>(false);
+  const lastBatchStatusRef = useRef<BatchQueueStatus | null>(null);
 
   const [isRankingLoading, setIsRankingLoading] = useState(false);
   const [rankingError, setRankingError] = useState<string | null>(null);
@@ -261,7 +264,9 @@ export default function App() {
       if (result.connected) {
         setCloudConnected(true);
         setCloudWorkbookTitle(result.workbookTitle || 'Jobs.xlsx');
-        setJobs(result.jobs);
+        setJobs(
+          mergeBatchStatusIntoJobs(result.jobs, lastBatchStatusRef.current).jobs
+        );
         setRanking(result.ranking);
         setSelectedIds(new Set());
         setCloudStatus('synced');
@@ -290,7 +295,7 @@ export default function App() {
           STORAGE_KEYS.RANKING,
           null
         );
-        setJobs(cachedJobs);
+        setJobs(mergeBatchStatusIntoJobs(cachedJobs, lastBatchStatusRef.current).jobs);
         setRanking(cachedRanking);
         hasHydratedWorkspaceRef.current = true;
       } else if (!options?.silent) {
@@ -314,11 +319,44 @@ export default function App() {
           STORAGE_KEYS.RANKING,
           null
         );
-        setJobs(cachedJobs);
+        setJobs(mergeBatchStatusIntoJobs(cachedJobs, lastBatchStatusRef.current).jobs);
         setRanking(cachedRanking);
         hasHydratedWorkspaceRef.current = true;
       } else if (!options?.silent) {
         showNotice(`Could not reload from GlennBot Cloud: ${msg}`);
+      }
+    }
+  }
+
+  function applyServerBatchStatus(status: BatchQueueStatus) {
+    lastBatchStatusRef.current = status;
+    setServerBatchStatus(status);
+
+    setJobs((prev) => mergeBatchStatusIntoJobs(prev, status).jobs);
+
+    if (status.lastSyncedAt) {
+      setLastSyncedAt(status.lastSyncedAt);
+    }
+
+    if (status.active) {
+      wasBatchActiveRef.current = true;
+      if (status.cancelled) {
+        setIsCancellingBatch(true);
+      }
+    } else if (wasBatchActiveRef.current) {
+      wasBatchActiveRef.current = false;
+      setIsCancellingBatch(false);
+      setSelectedIds(new Set());
+      if (status.cancelled) {
+        showNotice(
+          `Batch stopped cleanly: ${status.completed} analyzed, ${status.failed} failed.`
+        );
+      } else {
+        showNotice(
+          `Batch analysis finished: ${status.completed} analyzed${
+            status.failed > 0 ? `, ${status.failed} failed` : ''
+          }.`
+        );
       }
     }
   }
@@ -402,10 +440,56 @@ export default function App() {
             // Retain default display fallback if unavailable during boot
           });
       });
+
+    // Hydrate any in-progress or recently completed server-side batch queue state
+    fetchServerBatchStatus()
+      .then((status) => {
+        if (!cancelled) {
+          applyServerBatchStatus(status);
+        }
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        if (err instanceof ApiRequestError && err.status === 401) {
+          setAuthRequired(true);
+          setAuthenticated(false);
+        }
+      });
+
     return () => {
       cancelled = true;
     };
   }, [authChecked, authRequired, authenticated]);
+
+  // Poll server-side batch queue every 2.5s while active and merge completed jobs live
+  useEffect(() => {
+    if (!authChecked) return;
+    if (authRequired && !authenticated) return;
+    if (!serverBatchStatus?.active) return;
+
+    let cancelled = false;
+    const poll = () => {
+      fetchServerBatchStatus()
+        .then((status) => {
+          if (!cancelled) {
+            applyServerBatchStatus(status);
+          }
+        })
+        .catch((err: unknown) => {
+          if (cancelled) return;
+          if (err instanceof ApiRequestError && err.status === 401) {
+            setAuthRequired(true);
+            setAuthenticated(false);
+          }
+        });
+    };
+
+    const intervalId = window.setInterval(poll, 2500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+    };
+  }, [authChecked, authRequired, authenticated, serverBatchStatus?.active]);
 
   async function handleSaveProfile(updated: CandidateProfile) {
     setProfile(updated);
@@ -453,6 +537,7 @@ export default function App() {
   useEffect(() => {
     if (!cloudConnected || localMutationVersion === 0) return;
     if (authRequired && !authenticated) return;
+    if (serverBatchStatus?.active) return;
 
     const timer = window.setTimeout(() => {
       const currentJobs = jobsRef.current;
@@ -487,7 +572,7 @@ export default function App() {
     return () => {
       window.clearTimeout(timer);
     };
-  }, [localMutationVersion, cloudConnected, authRequired, authenticated]);
+  }, [localMutationVersion, cloudConnected, authRequired, authenticated, serverBatchStatus?.active]);
 
   // Persist backup API keys in dedicated localStorage key
   useEffect(() => {
@@ -709,44 +794,80 @@ export default function App() {
     }
   }
 
-  async function runBatchAnalysis(jobIds: string[]) {
-    if (jobIds.length === 0 || batchProgress.active) return;
-    cancelBatchRef.current = false;
-
-    setBatchProgress({
-      active: true,
-      currentIndex: 0,
-      total: jobIds.length,
-      currentTitle: '',
-    });
-
-    for (let i = 0; i < jobIds.length; i++) {
-      if (cancelBatchRef.current) break;
-      const id = jobIds[i];
-      const currentJob = jobsRef.current.find((j) => j.id === id);
-      if (!currentJob) continue;
-
-      setBatchProgress({
-        active: true,
-        currentIndex: i + 1,
-        total: jobIds.length,
-        currentTitle: currentJob.title,
-      });
-
-      await runSingleAnalysis(id, currentJob);
+  const batchProgress = useMemo(() => {
+    if (!serverBatchStatus || !serverBatchStatus.active) {
+      return {
+        active: false,
+        currentIndex: 0,
+        total: 0,
+        currentTitle: '',
+      };
     }
+    const total = Math.max(1, serverBatchStatus.total);
+    return {
+      active: true,
+      currentIndex: Math.min(total, serverBatchStatus.completed + serverBatchStatus.failed + 1),
+      total: serverBatchStatus.total,
+      currentTitle: serverBatchStatus.currentJobTitle || '',
+    };
+  }, [serverBatchStatus]);
 
-    setBatchProgress({
-      active: false,
-      currentIndex: 0,
-      total: 0,
-      currentTitle: '',
-    });
-    setSelectedIds(new Set());
+  async function runBatchAnalysis(jobIds: string[]) {
+    if (jobIds.length === 0 || serverBatchStatus?.active) return;
+
+    try {
+      const result = await startServerBatchAnalysis({
+        jobIds,
+        jobs: jobsRef.current,
+        ranking: rankingRef.current,
+        profile: profileRef.current,
+        backupApiKeys: toEnabledBackupPayloads(backupKeysRef.current),
+      });
+      setIsCancellingBatch(false);
+      applyServerBatchStatus(result.status);
+      setSelectedIds(new Set());
+      showNotice(
+        `Started server background batch for ${result.status.total} job${
+          result.status.total === 1 ? '' : 's'
+        } — safe to switch tabs or close this window.`
+      );
+    } catch (err: unknown) {
+      if (err instanceof ApiRequestError && err.status === 401) {
+        setAuthRequired(true);
+        setAuthenticated(false);
+        return;
+      }
+      const message =
+        err instanceof Error ? err.message : 'Unable to start server batch analysis.';
+      showNotice(message);
+      fetchServerBatchStatus()
+        .then((status) => applyServerBatchStatus(status))
+        .catch(() => {
+          // Ignore follow-up status check failure
+        });
+    }
+  }
+
+  async function handleCancelBatch() {
+    if (!serverBatchStatus?.active || isCancellingBatch) return;
+    setIsCancellingBatch(true);
+    try {
+      const result = await cancelServerBatchAnalysis();
+      applyServerBatchStatus(result.status);
+      showNotice('Cancellation requested — server worker will stop after current job(s) finish.');
+    } catch (err: unknown) {
+      setIsCancellingBatch(false);
+      if (err instanceof ApiRequestError && err.status === 401) {
+        setAuthRequired(true);
+        setAuthenticated(false);
+        return;
+      }
+      showNotice(err instanceof Error ? err.message : 'Failed to cancel server batch.');
+    }
   }
 
   async function handleAnalyzeAllPending() {
-    if (batchProgress.active) return;
+    if (serverBatchStatus?.active) return;
     const pendingIds = jobsRef.current
       .filter((j) => j.status === 'Pending')
       .map((j) => j.id);
@@ -770,7 +891,7 @@ export default function App() {
 
     if (skippedDuplicateIds.length > 0) {
       showNotice(
-        `Skipped ${skippedDuplicateIds.length} duplicate URL(s) already analyzed.`
+        `Started batch for ${idsToAnalyze.length} job(s) and skipped ${skippedDuplicateIds.length} duplicate URL(s).`
       );
     }
   }
@@ -952,6 +1073,14 @@ export default function App() {
         rankedCount={validRankedCount}
         authRequired={authRequired}
         onLogout={() => void handleLogout()}
+        bottomSlot={
+          <GlobalBatchProgressBanner
+            status={serverBatchStatus}
+            modelName={modelConfig.analysisModel}
+            isCancelling={isCancellingBatch}
+            onCancelBatch={() => void handleCancelBatch()}
+          />
+        }
       />
 
       <KpiStrip stats={kpiStats} />
@@ -975,9 +1104,7 @@ export default function App() {
             onAnalyzeSingle={(id) => void runSingleAnalysis(id)}
             onAnalyzeBatch={(ids) => void runBatchAnalysis(ids)}
             onAnalyzeAllPending={() => void handleAnalyzeAllPending()}
-            onCancelBatch={() => {
-              cancelBatchRef.current = true;
-            }}
+            onCancelBatch={() => void handleCancelBatch()}
             batchProgress={batchProgress}
             onImportExcel={(file) => void handleImportExcel(file)}
             pendingImport={pendingImport}

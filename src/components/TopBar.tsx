@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { KeyRound, Lock, Plus } from 'lucide-react';
 
 export type ActiveTab = 'spreadsheet' | 'leaderboard' | 'profile';
@@ -12,6 +13,7 @@ interface TopBarProps {
   rankedCount: number;
   authRequired?: boolean;
   onLogout?: () => void;
+  bottomSlot?: ReactNode;
 }
 
 const TABS: { id: ActiveTab; label: string }[] = [
@@ -30,6 +32,7 @@ export function TopBar({
   rankedCount,
   authRequired = false,
   onLogout,
+  bottomSlot,
 }: TopBarProps) {
   const poolLabel = hasEnvApiKey
     ? enabledBackupKeyCount > 0
@@ -163,6 +166,8 @@ export function TopBar({
           );
         })}
       </nav>
+
+      {bottomSlot}
     </header>
   );
 }

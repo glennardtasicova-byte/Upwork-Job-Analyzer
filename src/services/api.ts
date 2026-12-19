@@ -1,6 +1,7 @@
 import type {
   AuthStatusResponse,
   BackupApiKeyPayload,
+  BatchQueueStatus,
   CandidateProfile,
   GlennBotJobsLoadResponse,
   GlennBotSyncResponse,
@@ -13,6 +14,8 @@ import type {
   ServerModelConfig,
   TestBackupKeyResult,
 } from '../types/jobs';
+
+export const SINGLE_JOB_ANALYSIS_TIMEOUT_MS = 95_000;
 
 export class ApiRequestError extends Error {
   status: number;
@@ -236,26 +239,48 @@ export async function requestJobAnalysis(params: {
   job: JobRow;
   profile: CandidateProfile;
   backupApiKeys?: BackupApiKeyPayload[];
+  timeoutMs?: number;
 }): Promise<{
   analysis: JobAnalysis;
   keyUsed?: KeyUsedMeta;
   keyFailures: KeyFailureSummary[];
 }> {
-  const response = await fetch('/api/analyze-job', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      job: {
-        title: params.job.title,
-        description: params.job.description,
-        url: params.job.url,
-        budget: params.job.budget,
-        clientNotes: params.job.clientNotes,
-      },
-      profile: params.profile,
-      backupApiKeys: params.backupApiKeys ?? [],
-    }),
-  });
+  const timeoutMs = params.timeoutMs ?? SINGLE_JOB_ANALYSIS_TIMEOUT_MS;
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    controller.abort();
+  }, timeoutMs);
+
+  let response: Response;
+  try {
+    response = await fetch('/api/analyze-job', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
+      body: JSON.stringify({
+        job: {
+          title: params.job.title,
+          description: params.job.description,
+          url: params.job.url,
+          budget: params.job.budget,
+          clientNotes: params.job.clientNotes,
+        },
+        profile: params.profile,
+        backupApiKeys: params.backupApiKeys ?? [],
+      }),
+    });
+  } catch (err: unknown) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      const secs = Math.max(1, Math.round(timeoutMs / 1000));
+      throw new ApiRequestError(
+        `Job analysis timed out after ${secs}s. Please try again.`,
+        504
+      );
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
 
   const data = (await response.json().catch(() => ({}))) as {
     analysis?: JobAnalysis;
@@ -280,6 +305,91 @@ export async function requestJobAnalysis(params: {
     analysis: data.analysis,
     keyUsed: data.keyUsed,
     keyFailures: data.keyFailures ?? [],
+  };
+}
+
+export async function startServerBatchAnalysis(params: {
+  jobIds: string[];
+  jobs: JobRow[];
+  ranking: PriorityRankingResult | null;
+  profile: CandidateProfile;
+  backupApiKeys?: BackupApiKeyPayload[];
+}): Promise<{ ok: true; batchId: string; status: BatchQueueStatus }> {
+  const response = await fetch('/api/batch-analyze/start', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      jobIds: params.jobIds,
+      jobs: params.jobs,
+      ranking: params.ranking,
+      profile: params.profile,
+      backupApiKeys: params.backupApiKeys ?? [],
+    }),
+  });
+
+  if (response.status === 401) {
+    throw new ApiRequestError('Authentication required.', 401);
+  }
+
+  const data = (await response.json().catch(() => ({}))) as {
+    ok?: boolean;
+    batchId?: string;
+    status?: BatchQueueStatus;
+    error?: string;
+  };
+
+  if (!response.ok || !data.ok || !data.batchId || !data.status) {
+    throw new ApiRequestError(
+      data.error || `Failed to start batch analysis (${response.status})`,
+      response.status
+    );
+  }
+
+  return {
+    ok: true,
+    batchId: data.batchId,
+    status: data.status,
+  };
+}
+
+export async function fetchServerBatchStatus(): Promise<BatchQueueStatus> {
+  const response = await fetch('/api/batch-analyze/status');
+  if (response.status === 401) {
+    throw new ApiRequestError('Authentication required.', 401);
+  }
+  if (!response.ok) {
+    throw new ApiRequestError(
+      `Failed to fetch batch queue status (${response.status})`,
+      response.status
+    );
+  }
+  return (await response.json()) as BatchQueueStatus;
+}
+
+export async function cancelServerBatchAnalysis(): Promise<{
+  ok: true;
+  status: BatchQueueStatus;
+}> {
+  const response = await fetch('/api/batch-analyze/cancel', {
+    method: 'POST',
+  });
+  if (response.status === 401) {
+    throw new ApiRequestError('Authentication required.', 401);
+  }
+  const data = (await response.json().catch(() => ({}))) as {
+    ok?: boolean;
+    status?: BatchQueueStatus;
+    error?: string;
+  };
+  if (!response.ok || !data.ok || !data.status) {
+    throw new ApiRequestError(
+      data.error || `Failed to cancel batch analysis (${response.status})`,
+      response.status
+    );
+  }
+  return {
+    ok: true,
+    status: data.status,
   };
 }
 

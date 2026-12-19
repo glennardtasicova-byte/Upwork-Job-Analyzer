@@ -9,6 +9,7 @@ import {
   filterJobs,
   findDuplicateJobByUrl,
   findDuplicateUrlGroups,
+  mergeBatchStatusIntoJobs,
   migrateProfileIfStale,
   normalizeJobAnalysis,
   normalizeJobUrlKey,
@@ -697,6 +698,53 @@ test('findDuplicateJobByUrl, findDuplicateUrlGroups, and planPendingBatchWithDup
   );
   assert.equal(uniqueIncoming.length, 0);
   assert.equal(duplicateCount, 1);
+});
+
+test('mergeBatchStatusIntoJobs idempotently merges live server batch completions, errors, and active rows while preserving funnel statuses', () => {
+  const appliedRow = { ...INITIAL_SEED_JOBS[0], id: 'j-applied', status: 'Applied' as const };
+  const pendingRow = { ...INITIAL_SEED_JOBS[3], id: 'j-pending', status: 'Pending' as const };
+  const activeRow = { ...INITIAL_SEED_JOBS[3], id: 'j-active', status: 'Pending' as const };
+  const failedRow = { ...INITIAL_SEED_JOBS[3], id: 'j-failed', status: 'Analyzing...' as const };
+
+  const freshAnalysis = {
+    ...INITIAL_SEED_JOBS[0].analysis!,
+    analyzedAt: '2026-12-18T20:15:00.000Z',
+    overallScore: 96,
+  };
+
+  const status = {
+    active: true,
+    batchId: 'batch-live-1',
+    completedJobsMap: {
+      'j-applied': freshAnalysis,
+      'j-pending': freshAnalysis,
+    },
+    errorsMap: {
+      'j-failed': 'Job analysis timed out after 90s — aborted so the queue can continue.',
+    },
+    activeJobs: [{ jobId: 'j-active' }],
+    currentJobId: 'j-active',
+  };
+
+  const first = mergeBatchStatusIntoJobs([appliedRow, pendingRow, activeRow, failedRow], status);
+  assert.equal(first.changed, true);
+  assert.equal(first.jobs[0].status, 'Applied');
+  assert.equal(first.jobs[0].analysis?.overallScore, 96);
+  assert.equal(first.jobs[1].status, 'Analyzed');
+  assert.equal(first.jobs[1].analysis?.overallScore, 96);
+  assert.equal(first.jobs[2].status, 'Analyzing...');
+  assert.equal(first.jobs[3].status, 'Pending');
+  assert.match(first.jobs[3].errorMessage || '', /timed out/i);
+
+  // Re-applying same status is a strict no-op (changed: false)
+  const second = mergeBatchStatusIntoJobs(first.jobs, status);
+  assert.equal(second.changed, false);
+  assert.equal(second.jobs, first.jobs);
+
+  // When batch becomes inactive, any leftover Analyzing... row recovers cleanly
+  const ended = mergeBatchStatusIntoJobs(first.jobs, { ...status, active: false, activeJobs: [] });
+  assert.equal(ended.changed, true);
+  assert.equal(ended.jobs[2].status, 'Pending');
 });
 
 

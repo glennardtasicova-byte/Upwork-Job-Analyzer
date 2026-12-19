@@ -28,6 +28,46 @@ import {
 
 const keyCooldownStore = new KeyCooldownStore();
 
+export const DEFAULT_ANALYZE_JOB_TIMEOUT_MS = 90_000;
+
+export class JobAnalysisTimeoutError extends Error {
+  statusCode = 504;
+  code = 'timeout' as const;
+
+  constructor(timeoutMs: number) {
+    const secs = Math.max(1, Math.round(timeoutMs / 1000));
+    super(`Job analysis timed out after ${secs}s — aborted so the queue can continue.`);
+    this.name = 'JobAnalysisTimeoutError';
+  }
+}
+
+/**
+ * Wraps an async operation with a strict AbortController + Promise.race timeout.
+ * Guarantees the returned promise settles within timeoutMs even if the underlying SDK ignores abortSignal.
+ */
+export async function withJobTimeout<T>(
+  operation: (signal: AbortSignal) => Promise<T>,
+  timeoutMs = DEFAULT_ANALYZE_JOB_TIMEOUT_MS
+): Promise<T> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  const timeoutPromise = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(new JobAnalysisTimeoutError(timeoutMs));
+    }, timeoutMs);
+  });
+
+  try {
+    return await Promise.race([operation(controller.signal), timeoutPromise]);
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
+}
+
 function createAiClientForKey(apiKey: string): GoogleGenAI {
   return new GoogleGenAI({
     apiKey,
@@ -115,13 +155,23 @@ function parseJsonSafely(text: string | undefined): Record<string, unknown> {
   }
 }
 
-async function withTransientServerRetry<T>(fn: () => Promise<T>, maxRetries = 1): Promise<T> {
+async function withTransientServerRetry<T>(
+  fn: () => Promise<T>,
+  maxRetries = 1,
+  signal?: AbortSignal
+): Promise<T> {
   let lastError: unknown;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    if (signal?.aborted) {
+      throw new JobAnalysisTimeoutError(DEFAULT_ANALYZE_JOB_TIMEOUT_MS);
+    }
     try {
       return await fn();
     } catch (err: unknown) {
       lastError = err;
+      if (signal?.aborted || err instanceof JobAnalysisTimeoutError) {
+        throw err;
+      }
       const status =
         (err as { status?: number; statusCode?: number })?.status ??
         (err as { statusCode?: number })?.statusCode;
@@ -142,6 +192,13 @@ export function formatGeminiError(err: unknown): {
   allKeysExhausted?: boolean;
   keyFailures?: KeyFailureSummary[];
 } {
+  if (err instanceof JobAnalysisTimeoutError) {
+    return {
+      status: 504,
+      message: err.message,
+    };
+  }
+
   if (err instanceof AllKeysExhaustedError) {
     return {
       status: err.statusCode,
@@ -275,12 +332,13 @@ export async function analyzeSingleJob(params: {
   job: Pick<JobRow, 'title' | 'description' | 'url' | 'budget' | 'clientNotes'>;
   profile: CandidateProfile;
   backupApiKeys?: unknown;
+  timeoutMs?: number;
 }): Promise<{
   analysis: JobAnalysis;
   keyUsed: KeyUsedMeta;
   keyFailures: KeyFailureSummary[];
 }> {
-  const { job, profile, backupApiKeys } = params;
+  const { job, profile, backupApiKeys, timeoutMs = DEFAULT_ANALYZE_JOB_TIMEOUT_MS } = params;
   const { analysisModel: model } = getActiveModelConfig();
   const systemInstruction = buildAnalyzeJobSystemInstruction(profile);
   const descriptionLength = (job.description || '').trim().length;
@@ -520,23 +578,36 @@ Audit EVERY named tool/platform strictly against the candidate's Core Tech Stack
     },
   });
 
-  const { data: analysis, keyUsed, failures } = await executeWithKeyFailover({
-    envApiKey: process.env.GEMINI_API_KEY,
-    backupApiKeys,
-    cooldownStore: keyCooldownStore,
-    runWithKey: async (apiKey) => {
-      const ai = createAiClientForKey(apiKey);
-      const response = await withTransientServerRetry(() =>
-        ai.models.generateContent({
-          model,
-          contents: prompt,
-          config,
-        })
-      );
-      const parsed = parseJsonSafely(response.text);
-      return normalizeJobAnalysis(parsed, model);
-    },
-  });
+  const { data: analysis, keyUsed, failures } = await withJobTimeout(
+    (signal) =>
+      executeWithKeyFailover({
+        envApiKey: process.env.GEMINI_API_KEY,
+        backupApiKeys,
+        cooldownStore: keyCooldownStore,
+        runWithKey: async (apiKey) => {
+          if (signal.aborted) {
+            throw new JobAnalysisTimeoutError(timeoutMs);
+          }
+          const ai = createAiClientForKey(apiKey);
+          const response = await withTransientServerRetry(
+            () =>
+              ai.models.generateContent({
+                model,
+                contents: prompt,
+                config: {
+                  ...config,
+                  abortSignal: signal,
+                },
+              }),
+            1,
+            signal
+          );
+          const parsed = parseJsonSafely(response.text);
+          return normalizeJobAnalysis(parsed, model);
+        },
+      }),
+    timeoutMs
+  );
 
   return {
     analysis,

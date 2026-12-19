@@ -1,10 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  DEFAULT_ANALYZE_JOB_TIMEOUT_MS,
+  JobAnalysisTimeoutError,
   buildAnalyzeJobSystemInstruction,
   buildRankJobDigest,
   buildRankJobsSystemInstruction,
   buildRankingSystemInstruction,
+  formatGeminiError,
+  withJobTimeout,
 } from './geminiService.ts';
 import { DEFAULT_PROFILE } from '../src/data/defaultProfile.ts';
 import type { JobRow } from '../src/types/jobs.ts';
@@ -207,4 +211,34 @@ test('buildRankJobDigest includes Description Length, Easy/Steep tool counts, an
   assert.match(digest, /Description Length: 10 chars/);
   assert.match(digest, /Easy New Tools Count: 0 \| Steep Unknowns Count: 0/);
   assert.match(digest, /Description Excerpt: Short spec/);
+});
+
+test('withJobTimeout enforces 90_000ms default, aborts AbortSignal on hung promises, and formats 504 timeout errors', async () => {
+  assert.equal(DEFAULT_ANALYZE_JOB_TIMEOUT_MS, 90_000);
+
+  // Fast operation resolves cleanly
+  const fastResult = await withJobTimeout(async () => 'ok', 200);
+  assert.equal(fastResult, 'ok');
+
+  // Hung operation aborts signal and rejects with JobAnalysisTimeoutError (504)
+  let signalAborted = false;
+  await assert.rejects(
+    async () => {
+      await withJobTimeout((signal) => {
+        signal.addEventListener('abort', () => {
+          signalAborted = true;
+        });
+        return new Promise<never>(() => {});
+      }, 35);
+    },
+    (err: unknown) => {
+      assert.ok(err instanceof JobAnalysisTimeoutError);
+      assert.equal(err.statusCode, 504);
+      const formatted = formatGeminiError(err);
+      assert.equal(formatted.status, 504);
+      assert.match(formatted.message, /timed out/i);
+      return true;
+    }
+  );
+  assert.equal(signalAborted, true);
 });
