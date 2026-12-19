@@ -28,44 +28,134 @@ import {
 
 const keyCooldownStore = new KeyCooldownStore();
 
-export const DEFAULT_ANALYZE_JOB_TIMEOUT_MS = 180_000;
+export type AnalysisStreamPhase = 'thinking' | 'writing';
 
-export class JobAnalysisTimeoutError extends Error {
-  statusCode = 504;
-  code = 'timeout' as const;
+export interface AnalysisStreamProgress {
+  phase: AnalysisStreamPhase;
+  chunksReceived: number;
+  charsReceived: number;
+  lastHeartbeatAt: string;
+}
 
-  constructor(timeoutMs: number) {
-    const secs = Math.max(1, Math.round(timeoutMs / 1000));
-    super(`Job analysis timed out after ${secs}s — aborted so the queue can continue.`);
-    this.name = 'JobAnalysisTimeoutError';
+export class JobAnalysisCancelledError extends Error {
+  statusCode = 499;
+  code = 'cancelled' as const;
+
+  constructor(message = 'Job analysis was cancelled by user.') {
+    super(message);
+    this.name = 'JobAnalysisCancelledError';
   }
 }
 
-/**
- * Wraps an async operation with a strict AbortController + Promise.race timeout.
- * Guarantees the returned promise settles within timeoutMs even if the underlying SDK ignores abortSignal.
- */
-export async function withJobTimeout<T>(
-  operation: (signal: AbortSignal) => Promise<T>,
-  timeoutMs = DEFAULT_ANALYZE_JOB_TIMEOUT_MS
-): Promise<T> {
-  const controller = new AbortController();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-
-  const timeoutPromise = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => {
-      controller.abort();
-      reject(new JobAnalysisTimeoutError(timeoutMs));
-    }, timeoutMs);
-  });
-
-  try {
-    return await Promise.race([operation(controller.signal), timeoutPromise]);
-  } finally {
-    if (timer !== undefined) {
-      clearTimeout(timer);
-    }
+export function isAbortLikeError(err: unknown, signal?: AbortSignal): boolean {
+  if (signal?.aborted) return true;
+  if (err instanceof JobAnalysisCancelledError) return true;
+  if (err instanceof Error && (err.name === 'AbortError' || err.name === 'JobAnalysisCancelledError')) {
+    return true;
   }
+  const status =
+    (err as { status?: number; statusCode?: number })?.statusCode ??
+    (err as { status?: number })?.status;
+  return status === 499;
+}
+
+export interface StreamChunkShape {
+  text?: string;
+  candidates?: Array<{
+    content?: {
+      parts?: Array<{ text?: string; thought?: boolean }>;
+    };
+  }>;
+}
+
+/**
+ * Consumes a Gemini generateContentStream async iterable, distinguishing thought parts
+ * (part.thought === true) from final JSON output text, emitting live heartbeat callbacks
+ * on every chunk, and honoring manual AbortSignal cancellation.
+ */
+export async function consumeAnalysisStream(
+  stream: AsyncIterable<StreamChunkShape>,
+  options?: {
+    onProgress?: (info: AnalysisStreamProgress) => void;
+    abortSignal?: AbortSignal;
+    now?: () => string;
+  }
+): Promise<{
+  fullText: string;
+  chunksReceived: number;
+  charsReceived: number;
+  lastPhase: AnalysisStreamPhase;
+  lastHeartbeatAt: string | null;
+}> {
+  const nowFn = options?.now ?? (() => new Date().toISOString());
+  let fullText = '';
+  let chunksReceived = 0;
+  let charsReceived = 0;
+  let hasStartedWriting = false;
+  let lastPhase: AnalysisStreamPhase = 'thinking';
+  let lastHeartbeatAt: string | null = null;
+
+  if (options?.abortSignal?.aborted) {
+    throw new JobAnalysisCancelledError();
+  }
+
+  for await (const chunk of stream) {
+    if (options?.abortSignal?.aborted) {
+      throw new JobAnalysisCancelledError();
+    }
+
+    chunksReceived += 1;
+    const parts = chunk?.candidates?.[0]?.content?.parts;
+    let sawThought = false;
+    let sawOutputText = false;
+
+    if (Array.isArray(parts) && parts.length > 0) {
+      for (const part of parts) {
+        const partText = typeof part?.text === 'string' ? part.text : '';
+        if (part?.thought === true) {
+          sawThought = true;
+          charsReceived += partText.length;
+        } else if (partText.length > 0) {
+          sawOutputText = true;
+          fullText += partText;
+          charsReceived += partText.length;
+        }
+      }
+    } else if (typeof chunk?.text === 'string' && chunk.text.length > 0) {
+      sawOutputText = true;
+      fullText += chunk.text;
+      charsReceived += chunk.text.length;
+    }
+
+    if (sawOutputText) {
+      hasStartedWriting = true;
+      lastPhase = 'writing';
+    } else if (hasStartedWriting) {
+      lastPhase = 'writing';
+    } else if (sawThought) {
+      lastPhase = 'thinking';
+    }
+
+    lastHeartbeatAt = nowFn();
+    options?.onProgress?.({
+      phase: lastPhase,
+      chunksReceived,
+      charsReceived,
+      lastHeartbeatAt,
+    });
+  }
+
+  if (options?.abortSignal?.aborted) {
+    throw new JobAnalysisCancelledError();
+  }
+
+  return {
+    fullText,
+    chunksReceived,
+    charsReceived,
+    lastPhase,
+    lastHeartbeatAt,
+  };
 }
 
 function createAiClientForKey(apiKey: string): GoogleGenAI {
@@ -91,7 +181,8 @@ export function getActiveModelConfig(): ServerModelConfig {
 
 function buildModelConfig(
   model: string,
-  baseConfig: Omit<GenerateContentConfig, 'thinkingConfig' | 'maxOutputTokens'>
+  baseConfig: Omit<GenerateContentConfig, 'thinkingConfig' | 'maxOutputTokens'>,
+  options?: { includeThoughts?: boolean }
 ): GenerateContentConfig {
   const thinking = resolveThinkingForModel(model, process.env);
   const config: GenerateContentConfig = { ...baseConfig };
@@ -99,6 +190,7 @@ function buildModelConfig(
   if (thinking.strategy === 'budget' && typeof thinking.thinkingBudget === 'number') {
     config.thinkingConfig = {
       thinkingBudget: thinking.thinkingBudget,
+      ...(options?.includeThoughts ? { includeThoughts: true } : {}),
     };
     if (thinking.maxOutputTokens) {
       config.maxOutputTokens = thinking.maxOutputTokens;
@@ -107,6 +199,7 @@ function buildModelConfig(
     // Gemini 3 & 4 series models use thinkingLevel (never thinkingBudget)
     config.thinkingConfig = {
       thinkingLevel: thinking.thinkingLevel,
+      ...(options?.includeThoughts ? { includeThoughts: true } : {}),
     } as GenerateContentConfig['thinkingConfig'];
   } else if (thinking.maxOutputTokens) {
     config.maxOutputTokens = thinking.maxOutputTokens;
@@ -158,20 +251,19 @@ function parseJsonSafely(text: string | undefined): Record<string, unknown> {
 async function withTransientServerRetry<T>(
   fn: () => Promise<T>,
   maxRetries = 1,
-  signal?: AbortSignal,
-  timeoutMs = DEFAULT_ANALYZE_JOB_TIMEOUT_MS
+  signal?: AbortSignal
 ): Promise<T> {
   let lastError: unknown;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     if (signal?.aborted) {
-      throw new JobAnalysisTimeoutError(timeoutMs);
+      throw new JobAnalysisCancelledError();
     }
     try {
       return await fn();
     } catch (err: unknown) {
       lastError = err;
-      if (signal?.aborted || err instanceof JobAnalysisTimeoutError) {
-        throw err;
+      if (isAbortLikeError(err, signal)) {
+        throw new JobAnalysisCancelledError();
       }
       const status =
         (err as { status?: number; statusCode?: number })?.status ??
@@ -182,6 +274,9 @@ async function withTransientServerRetry<T>(
         throw err;
       }
       await new Promise((resolve) => setTimeout(resolve, 650));
+      if (signal?.aborted) {
+        throw new JobAnalysisCancelledError();
+      }
     }
   }
   throw lastError;
@@ -193,9 +288,9 @@ export function formatGeminiError(err: unknown): {
   allKeysExhausted?: boolean;
   keyFailures?: KeyFailureSummary[];
 } {
-  if (err instanceof JobAnalysisTimeoutError) {
+  if (err instanceof JobAnalysisCancelledError) {
     return {
-      status: 504,
+      status: 499,
       message: err.message,
     };
   }
@@ -333,13 +428,14 @@ export async function analyzeSingleJob(params: {
   job: Pick<JobRow, 'title' | 'description' | 'url' | 'budget' | 'clientNotes'>;
   profile: CandidateProfile;
   backupApiKeys?: unknown;
-  timeoutMs?: number;
+  abortSignal?: AbortSignal;
+  onProgress?: (info: AnalysisStreamProgress) => void;
 }): Promise<{
   analysis: JobAnalysis;
   keyUsed: KeyUsedMeta;
   keyFailures: KeyFailureSummary[];
 }> {
-  const { job, profile, backupApiKeys, timeoutMs = DEFAULT_ANALYZE_JOB_TIMEOUT_MS } = params;
+  const { job, profile, backupApiKeys, abortSignal, onProgress } = params;
   const { analysisModel: model } = getActiveModelConfig();
   const systemInstruction = buildAnalyzeJobSystemInstruction(profile);
   const descriptionLength = (job.description || '').trim().length;
@@ -577,39 +673,39 @@ Audit EVERY named tool/platform strictly against the candidate's Core Tech Stack
         'loomScript',
       ],
     },
-  });
+  }, { includeThoughts: true });
 
-  const { data: analysis, keyUsed, failures } = await withJobTimeout(
-    (signal) =>
-      executeWithKeyFailover({
-        envApiKey: process.env.GEMINI_API_KEY,
-        backupApiKeys,
-        cooldownStore: keyCooldownStore,
-        runWithKey: async (apiKey) => {
-          if (signal.aborted) {
-            throw new JobAnalysisTimeoutError(timeoutMs);
-          }
-          const ai = createAiClientForKey(apiKey);
-          const response = await withTransientServerRetry(
-            () =>
-              ai.models.generateContent({
-                model,
-                contents: prompt,
-                config: {
-                  ...config,
-                  abortSignal: signal,
-                },
-              }),
-            1,
-            signal,
-            timeoutMs
-          );
-          const parsed = parseJsonSafely(response.text);
-          return normalizeJobAnalysis(parsed, model);
+  const { data: analysis, keyUsed, failures } = await executeWithKeyFailover({
+    envApiKey: process.env.GEMINI_API_KEY,
+    backupApiKeys,
+    cooldownStore: keyCooldownStore,
+    runWithKey: async (apiKey) => {
+      if (abortSignal?.aborted) {
+        throw new JobAnalysisCancelledError();
+      }
+      const ai = createAiClientForKey(apiKey);
+      const { fullText } = await withTransientServerRetry(
+        async () => {
+          const stream = await ai.models.generateContentStream({
+            model,
+            contents: prompt,
+            config: {
+              ...config,
+              ...(abortSignal ? { abortSignal } : {}),
+            },
+          });
+          return await consumeAnalysisStream(stream, {
+            onProgress,
+            abortSignal,
+          });
         },
-      }),
-    timeoutMs
-  );
+        1,
+        abortSignal
+      );
+      const parsed = parseJsonSafely(fullText);
+      return normalizeJobAnalysis(parsed, model);
+    },
+  });
 
   return {
     analysis,

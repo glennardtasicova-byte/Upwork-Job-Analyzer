@@ -41,21 +41,51 @@ export function GlobalBatchProgressBanner({
 
   const total = Math.max(1, status.total);
   const finishedCount = status.completed + status.failed;
-  const inFlightCount = status.activeJobs?.length || 1;
   const activeDisplayIndex = Math.min(total, finishedCount + 1);
   const progressPercent = Math.min(
     100,
-    Math.max(4, Math.round(((finishedCount + inFlightCount * 0.25) / total) * 100))
+    Math.max(4, Math.round(((finishedCount + 0.25) / total) * 100))
   );
 
-  const anchorIso = status.currentJobStartedAt || status.startedAt;
-  const anchorMs = anchorIso ? Date.parse(anchorIso) : NaN;
-  const elapsedSeconds = Number.isFinite(anchorMs)
-    ? Math.max(0, Math.floor((nowMs - anchorMs) / 1000))
+  const jobAnchorIso = status.currentJobStartedAt || status.startedAt;
+  const jobAnchorMs = jobAnchorIso ? Date.parse(jobAnchorIso) : NaN;
+  const elapsedSeconds = Number.isFinite(jobAnchorMs)
+    ? Math.max(0, Math.floor((nowMs - jobAnchorMs) / 1000))
     : 0;
 
+  const heartbeatAnchorIso = status.lastHeartbeatAt || jobAnchorIso;
+  const heartbeatAnchorMs = heartbeatAnchorIso ? Date.parse(heartbeatAnchorIso) : NaN;
+  const heartbeatAgoSeconds = Number.isFinite(heartbeatAnchorMs)
+    ? Math.max(0, Math.floor((nowMs - heartbeatAnchorMs) / 1000))
+    : 0;
+
+  const chunksReceived =
+    typeof status.chunksReceived === 'number' && Number.isFinite(status.chunksReceived)
+      ? Math.max(0, status.chunksReceived)
+      : 0;
+  const charsReceived =
+    typeof status.charsReceived === 'number' && Number.isFinite(status.charsReceived)
+      ? Math.max(0, status.charsReceived)
+      : 0;
+
+  const isWritingPhase = status.currentPhase === 'writing';
+  const phaseLabel = isWritingPhase ? 'Writing JSON...' : 'Thinking';
+  const isCooldown = !status.currentJobId && finishedCount < status.total;
   const cancelling = isCancelling || Boolean(status.cancelled);
   const currentTitle = status.currentJobTitle || 'Preparing next job...';
+
+  const chunkWord = chunksReceived === 1 ? 'chunk' : 'chunks';
+  const heartbeatSummary = isCooldown
+    ? '2s cooldown before next job'
+    : chunksReceived > 0
+      ? `${phaseLabel} (${chunksReceived} ${chunkWord} · heartbeat ${formatElapsedSeconds(heartbeatAgoSeconds)} ago)`
+      : `${phaseLabel} (awaiting stream · ${formatElapsedSeconds(heartbeatAgoSeconds)} ago)`;
+
+  const heartbeatTooltip = isCooldown
+    ? 'Brief 2-second sequential cooldown between jobs to prevent API throttling.'
+    : `Live Gemini stream — ${chunksReceived} ${chunkWord}, ${charsReceived.toLocaleString()} chars received. Runs to completion with no artificial timeout.`;
+
+  const isHeartbeatFresh = heartbeatAgoSeconds <= 15;
 
   return (
     <div
@@ -65,8 +95,8 @@ export function GlobalBatchProgressBanner({
       className="border-t border-cyan-900/70 bg-[#0B1320]/95 backdrop-blur-md"
     >
       <div className="max-w-[1600px] mx-auto px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 text-xs">
-        {/* Left: live spinner + counter + current job title */}
-        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+        {/* Left: spinner + counter + current job title + live streaming heartbeat */}
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0 flex-1">
           <Loader2
             className="w-3.5 h-3.5 animate-spin text-cyan-400 shrink-0"
             aria-hidden="true"
@@ -74,18 +104,42 @@ export function GlobalBatchProgressBanner({
           <span className="font-mono font-semibold text-cyan-200 tabular-nums whitespace-nowrap shrink-0">
             Analyzing {activeDisplayIndex} / {status.total}
           </span>
+          <span className="text-slate-600" aria-hidden="true">
+            ·
+          </span>
           <span
-            className="text-slate-200 truncate max-w-[220px] sm:max-w-[360px] lg:max-w-[520px]"
+            className="text-slate-100 font-medium truncate max-w-[180px] sm:max-w-[260px] lg:max-w-[340px]"
             title={currentTitle}
           >
-            {currentTitle}
+            {status.currentJobTitle ? `"${currentTitle}"` : currentTitle}
           </span>
-          {inFlightCount > 1 && (
-            <span className="hidden lg:inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono text-cyan-300 bg-cyan-950/70 border border-cyan-800/60 rounded whitespace-nowrap shrink-0">
-              +{inFlightCount - 1} parallel
-            </span>
-          )}
-          <span className="hidden xl:inline text-[11px] font-mono text-slate-500 whitespace-nowrap shrink-0">
+          <span className="text-slate-600 hidden sm:inline" aria-hidden="true">
+            ·
+          </span>
+          <span
+            data-testid="batch-stream-heartbeat"
+            title={heartbeatTooltip}
+            className={`inline-flex items-center gap-1.5 font-mono text-[11px] tabular-nums px-2 py-0.5 rounded border whitespace-nowrap ${
+              isWritingPhase
+                ? 'text-emerald-200 bg-emerald-950/60 border-emerald-800/70'
+                : 'text-cyan-200 bg-cyan-950/50 border-cyan-900/70'
+            }`}
+          >
+            <span
+              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                isCooldown
+                  ? 'bg-slate-400'
+                  : isWritingPhase
+                    ? 'bg-emerald-400 animate-pulse'
+                    : isHeartbeatFresh
+                      ? 'bg-cyan-400 animate-pulse'
+                      : 'bg-amber-400 animate-pulse'
+              }`}
+              aria-hidden="true"
+            />
+            <span>{heartbeatSummary}</span>
+          </span>
+          <span className="hidden 2xl:inline text-[11px] font-mono text-slate-500 whitespace-nowrap shrink-0">
             {modelName}
           </span>
         </div>
@@ -94,14 +148,14 @@ export function GlobalBatchProgressBanner({
         <div className="flex items-center gap-3 shrink-0">
           <span
             data-testid="batch-elapsed-timer"
-            className="inline-flex items-center gap-1 font-mono text-[11px] tabular-nums text-cyan-300 bg-cyan-950/50 border border-cyan-900/70 px-2 py-0.5 rounded whitespace-nowrap"
-            title="Live elapsed time on current job (180s auto-timeout protection)"
+            className="inline-flex items-center gap-1 font-mono text-[11px] tabular-nums text-slate-200 bg-slate-900/80 border border-slate-700/80 px-2 py-0.5 rounded whitespace-nowrap"
+            title="Live elapsed time on current job — streaming with no artificial timeout"
           >
             <Clock className="w-3 h-3 text-cyan-400" aria-hidden="true" />
-            <span>{formatElapsedSeconds(elapsedSeconds)}</span>
+            <span>{formatElapsedSeconds(elapsedSeconds)} elapsed</span>
           </span>
 
-          <div className="flex items-center gap-2.5 font-mono text-[11px] tabular-nums whitespace-nowrap">
+          <div className="flex items-center gap-2 font-mono text-[11px] tabular-nums whitespace-nowrap">
             <span className="text-emerald-300">Completed: {status.completed}</span>
             <span className="text-slate-600" aria-hidden="true">
               /
@@ -126,7 +180,9 @@ export function GlobalBatchProgressBanner({
       {/* Hairline live progress track */}
       <div className="h-[2px] w-full bg-slate-800/90 overflow-hidden">
         <div
-          className="h-full bg-cyan-400 transition-all duration-500 ease-out"
+          className={`h-full transition-all duration-500 ease-out ${
+            isWritingPhase ? 'bg-emerald-400' : 'bg-cyan-400'
+          }`}
           style={{ width: `${progressPercent}%` }}
         />
       </div>

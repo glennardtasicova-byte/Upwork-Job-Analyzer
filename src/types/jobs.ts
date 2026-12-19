@@ -245,6 +245,8 @@ export interface BatchActiveJobMeta {
   startedAt: string;
 }
 
+export type BatchStreamPhase = 'thinking' | 'writing';
+
 export interface BatchQueueStatus {
   active: boolean;
   batchId: string | null;
@@ -254,6 +256,10 @@ export interface BatchQueueStatus {
   currentJobId: string | null;
   currentJobTitle: string | null;
   currentJobStartedAt: string | null;
+  currentPhase: BatchStreamPhase | null;
+  chunksReceived: number;
+  charsReceived: number;
+  lastHeartbeatAt: string | null;
   startedAt: string | null;
   completedJobsMap: Record<string, JobAnalysis>;
   errorsMap: Record<string, string>;

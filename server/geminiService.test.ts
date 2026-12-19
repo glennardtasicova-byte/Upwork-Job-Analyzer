@@ -1,14 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  DEFAULT_ANALYZE_JOB_TIMEOUT_MS,
-  JobAnalysisTimeoutError,
+  JobAnalysisCancelledError,
   buildAnalyzeJobSystemInstruction,
   buildRankJobDigest,
   buildRankJobsSystemInstruction,
   buildRankingSystemInstruction,
+  consumeAnalysisStream,
   formatGeminiError,
-  withJobTimeout,
 } from './geminiService.ts';
 import { DEFAULT_PROFILE } from '../src/data/defaultProfile.ts';
 import type { JobRow } from '../src/types/jobs.ts';
@@ -213,32 +212,72 @@ test('buildRankJobDigest includes Description Length, Easy/Steep tool counts, an
   assert.match(digest, /Description Excerpt: Short spec/);
 });
 
-test('withJobTimeout enforces 180_000ms default, aborts AbortSignal on hung promises, and formats 504 timeout errors', async () => {
-  assert.equal(DEFAULT_ANALYZE_JOB_TIMEOUT_MS, 180_000);
+test('consumeAnalysisStream separates thought chunks from JSON output, emits live thinking->writing heartbeats, and honors manual AbortSignal cancellation', async () => {
+  const progressEvents: Array<{
+    phase: 'thinking' | 'writing';
+    chunksReceived: number;
+    charsReceived: number;
+    lastHeartbeatAt: string;
+  }> = [];
 
-  // Fast operation resolves cleanly
-  const fastResult = await withJobTimeout(async () => 'ok', 200);
-  assert.equal(fastResult, 'ok');
+  async function* fakeGeminiStream() {
+    yield {
+      candidates: [{ content: { parts: [{ text: 'Analyzing candidate stack...', thought: true }] } }],
+    };
+    yield {
+      candidates: [{ content: { parts: [{ text: 'Checking Rule A-D constraints...', thought: true }] } }],
+    };
+    yield {
+      candidates: [{ content: { parts: [{ text: '{"verdict":"STRONG FIT — APPLY",' }] } }],
+    };
+    yield {
+      candidates: [{ content: { parts: [{ text: '"overallScore":92}' }] } }],
+    };
+  }
 
-  // Hung operation aborts signal and rejects with JobAnalysisTimeoutError (504)
-  let signalAborted = false;
+  let tick = 0;
+  const result = await consumeAnalysisStream(fakeGeminiStream(), {
+    onProgress: (info) => progressEvents.push(info),
+    now: () => `2026-12-18T21:00:0${tick++}.000Z`,
+  });
+
+  // Thought text must NEVER leak into final JSON output
+  assert.deepEqual(JSON.parse(result.fullText), {
+    verdict: 'STRONG FIT — APPLY',
+    overallScore: 92,
+  });
+  assert.equal(result.chunksReceived, 4);
+  assert.equal(result.lastPhase, 'writing');
+  assert.equal(progressEvents.length, 4);
+  assert.equal(progressEvents[0].phase, 'thinking');
+  assert.equal(progressEvents[1].phase, 'thinking');
+  assert.equal(progressEvents[2].phase, 'writing');
+  assert.equal(progressEvents[3].phase, 'writing');
+  assert.equal(progressEvents[3].chunksReceived, 4);
+  assert.ok(progressEvents[3].charsReceived > result.fullText.length);
+
+  // Manual AbortSignal stops streaming cleanly with JobAnalysisCancelledError (499)
+  const controller = new AbortController();
+  async function* slowStream() {
+    yield {
+      candidates: [{ content: { parts: [{ text: 'Thinking step 1', thought: true }] } }],
+    };
+    controller.abort();
+    yield {
+      candidates: [{ content: { parts: [{ text: 'Should not process', thought: true }] } }],
+    };
+  }
+
   await assert.rejects(
     async () => {
-      await withJobTimeout((signal) => {
-        signal.addEventListener('abort', () => {
-          signalAborted = true;
-        });
-        return new Promise<never>(() => {});
-      }, 35);
+      await consumeAnalysisStream(slowStream(), { abortSignal: controller.signal });
     },
     (err: unknown) => {
-      assert.ok(err instanceof JobAnalysisTimeoutError);
-      assert.equal(err.statusCode, 504);
+      assert.ok(err instanceof JobAnalysisCancelledError);
+      assert.equal(err.statusCode, 499);
       const formatted = formatGeminiError(err);
-      assert.equal(formatted.status, 504);
-      assert.match(formatted.message, /timed out/i);
+      assert.equal(formatted.status, 499);
       return true;
     }
   );
-  assert.equal(signalAborted, true);
 });

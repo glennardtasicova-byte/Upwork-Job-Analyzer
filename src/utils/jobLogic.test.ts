@@ -700,10 +700,7 @@ test('findDuplicateJobByUrl, findDuplicateUrlGroups, and planPendingBatchWithDup
   assert.equal(duplicateCount, 1);
 });
 
-test('mergeBatchStatusIntoJobs idempotently merges live server batch completions, errors, active rows, and clears stale errors on queued rows while preserving funnel statuses', async () => {
-  const { SINGLE_JOB_ANALYSIS_TIMEOUT_MS } = await import('../services/api');
-  assert.equal(SINGLE_JOB_ANALYSIS_TIMEOUT_MS, 190_000);
-
+test('mergeBatchStatusIntoJobs idempotently merges live server batch completions, errors, active rows, and clears stale errors on queued rows while preserving funnel statuses', () => {
   const appliedRow = { ...INITIAL_SEED_JOBS[0], id: 'j-applied', status: 'Applied' as const };
   const pendingRow = { ...INITIAL_SEED_JOBS[3], id: 'j-pending', status: 'Pending' as const };
   const activeRow = { ...INITIAL_SEED_JOBS[3], id: 'j-active', status: 'Pending' as const };

@@ -9,7 +9,7 @@ import {
   DEFAULT_BATCH_CONCURRENCY,
   DEFAULT_BATCH_COOLDOWN_MS,
 } from './batchQueueService.ts';
-import { withJobTimeout } from './geminiService.ts';
+import { JobAnalysisCancelledError } from './geminiService.ts';
 import { createApiApp } from '../server.ts';
 import { resolveAuthGateConfig } from './authGate.ts';
 import { DEFAULT_PROFILE, INITIAL_SEED_JOBS, INITIAL_SEED_RANKING } from '../src/data/defaultProfile.ts';
@@ -74,15 +74,48 @@ test('BatchQueueManager defaults to sequential concurrency=1 with 2s cooldown, c
     anyQueuedErrorRemaining: boolean;
   }> = [];
 
+  let observedThinkingStatus = false;
+  let observedWritingStatus = false;
+
   const manager = new BatchQueueManager({
     queueFilePath: queueFile,
     cooldownMs: 30,
     syncEveryNCompleted: 2,
-    analyzeJob: async ({ job }) => {
+    analyzeJob: async ({ job, onProgress }) => {
       startTimestamps.push(Date.now());
       activeNow += 1;
       maxConcurrentSeen = Math.max(maxConcurrentSeen, activeNow);
-      await new Promise((r) => setTimeout(r, 20));
+
+      onProgress?.({
+        phase: 'thinking',
+        chunksReceived: 12,
+        charsReceived: 640,
+        lastHeartbeatAt: new Date().toISOString(),
+      });
+      const duringThinking = manager.getStatus();
+      if (duringThinking.currentPhase === 'thinking' && duringThinking.chunksReceived === 12) {
+        observedThinkingStatus = true;
+      }
+
+      await new Promise((r) => setTimeout(r, 15));
+
+      onProgress?.({
+        phase: 'writing',
+        chunksReceived: 24,
+        charsReceived: 2400,
+        lastHeartbeatAt: new Date().toISOString(),
+      });
+      const duringWriting = manager.getStatus();
+      if (
+        duringWriting.currentPhase === 'writing' &&
+        duringWriting.chunksReceived === 24 &&
+        duringWriting.charsReceived === 2400 &&
+        Boolean(duringWriting.lastHeartbeatAt)
+      ) {
+        observedWritingStatus = true;
+      }
+
+      await new Promise((r) => setTimeout(r, 5));
       activeNow -= 1;
       finishTimestamps.push(Date.now());
       return {
@@ -136,11 +169,16 @@ test('BatchQueueManager defaults to sequential concurrency=1 with 2s cooldown, c
 
     await manager.waitForIdle();
 
+    assert.equal(observedThinkingStatus, true, 'Expected live thinking phase & chunks in status');
+    assert.equal(observedWritingStatus, true, 'Expected live writing phase & heartbeat in status');
+
     const finalStatus = manager.getStatus();
     assert.equal(finalStatus.active, false);
     assert.equal(finalStatus.completed, 4);
     assert.equal(finalStatus.failed, 0);
     assert.equal(finalStatus.cancelled, false);
+    assert.equal(finalStatus.currentPhase, null);
+    assert.equal(finalStatus.chunksReceived, 0);
     assert.ok(finalStatus.finishedAt);
     assert.equal(Object.keys(finalStatus.completedJobsMap).length, 4);
     assert.equal(maxConcurrentSeen, 1, 'Expected strictly sequential concurrency=1 execution');
@@ -172,8 +210,8 @@ test('BatchQueueManager defaults to sequential concurrency=1 with 2s cooldown, c
   }
 });
 
-test('BatchQueueManager recovers cleanly from per-job timeout without stalling remaining jobs', async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'batch-queue-timeout-'));
+test('BatchQueueManager recovers cleanly from real SDK/network errors without stalling remaining jobs', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'batch-queue-error-'));
   const queueFile = path.join(tmpDir, 'batch-queue.json');
   const jobs = makeSampleJobs(3);
 
@@ -181,13 +219,11 @@ test('BatchQueueManager recovers cleanly from per-job timeout without stalling r
     queueFilePath: queueFile,
     concurrency: 1,
     cooldownMs: 10,
-    perJobTimeoutMs: 40,
-    analyzeJob: async ({ job, timeoutMs }) => {
+    analyzeJob: async ({ job }) => {
       if (job.title === 'Automation Job #2') {
-        return await withJobTimeout(
-          () => new Promise<never>(() => {}),
-          timeoutMs ?? 40
-        );
+        const err = new Error('Upstream Gemini 503 service unavailable') as Error & { status?: number };
+        err.status = 503;
+        throw err;
       }
       await new Promise((r) => setTimeout(r, 15));
       return {
@@ -222,25 +258,35 @@ test('BatchQueueManager recovers cleanly from per-job timeout without stalling r
     assert.equal(status.failed, 1);
     assert.ok(status.completedJobsMap['batch-job-1']);
     assert.ok(status.completedJobsMap['batch-job-3']);
-    assert.match(status.errorsMap['batch-job-2'] || '', /timed out/i);
+    assert.match(status.errorsMap['batch-job-2'] || '', /503|unavailable/i);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
 
-test('BatchQueueManager cancel() stops cleanly after active job finishes and crash recovery resets interrupted active state', async () => {
+test('BatchQueueManager cancel() aborts active stream immediately via AbortSignal without recording a failure, and crash recovery resets interrupted state', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'batch-queue-cancel-'));
   const queueFile = path.join(tmpDir, 'batch-queue.json');
   const jobs = makeSampleJobs(6);
   let startedCount = 0;
+  let signalWasAborted = false;
 
   const manager = new BatchQueueManager({
     queueFilePath: queueFile,
     concurrency: 1,
     cooldownMs: 500,
-    analyzeJob: async ({ job }) => {
+    analyzeJob: async ({ job, abortSignal }) => {
       startedCount += 1;
-      await new Promise((r) => setTimeout(r, 45));
+      if (startedCount === 2) {
+        // Simulate a long streaming job that listens to abortSignal
+        return await new Promise<never>((_resolve, reject) => {
+          abortSignal?.addEventListener('abort', () => {
+            signalWasAborted = true;
+            reject(new JobAnalysisCancelledError());
+          });
+        });
+      }
+      await new Promise((r) => setTimeout(r, 20));
       return {
         analysis: makeFakeAnalysis(job.title),
         keyUsed: {
@@ -265,8 +311,8 @@ test('BatchQueueManager cancel() stops cleanly after active job finishes and cra
     });
     assert.equal(startRes.ok, true);
 
-    // Wait briefly so job #1 is in-flight, then cancel
-    await new Promise((r) => setTimeout(r, 15));
+    // Wait briefly so job #1 completes (20ms) and cancel during cooldown or job #2
+    await new Promise((r) => setTimeout(r, 30));
     const cancellingStatus = manager.cancel();
     assert.equal(cancellingStatus.cancelled, true);
 
@@ -275,9 +321,31 @@ test('BatchQueueManager cancel() stops cleanly after active job finishes and cra
     const afterCancel = manager.getStatus();
     assert.equal(afterCancel.active, false);
     assert.equal(afterCancel.cancelled, true);
-    assert.equal(startedCount, 1);
+    assert.equal(afterCancel.failed, 0, 'Cancelled job must NOT be counted as a failure');
     assert.equal(afterCancel.completed, 1);
     assert.ok(afterCancel.finishedAt);
+
+    // Also test aborting an actively streaming job directly
+    const abortTestManager = new BatchQueueManager({
+      queueFilePath: queueFile,
+      concurrency: 1,
+      cooldownMs: 0,
+      analyzeJob: async ({ abortSignal }) => {
+        return await new Promise<never>((_resolve, reject) => {
+          abortSignal?.addEventListener('abort', () => {
+            signalWasAborted = true;
+            reject(new JobAnalysisCancelledError());
+          });
+        });
+      },
+      syncJobs: async () => ({ ok: true, syncedAt: new Date().toISOString() }),
+    });
+    abortTestManager.start({ jobIds: [jobs[0].id], jobs, profile: DEFAULT_PROFILE });
+    await new Promise((r) => setTimeout(r, 15));
+    abortTestManager.cancel();
+    await abortTestManager.waitForIdle();
+    assert.equal(signalWasAborted, true, 'Expected cancel() to abort in-flight job AbortSignal');
+    assert.equal(abortTestManager.getStatus().failed, 0);
 
     // Simulate process crash while active=true on disk and verify clean recovery on restart
     const interruptedPayload = {
@@ -293,6 +361,7 @@ test('BatchQueueManager cancel() stops cleanly after active job finishes and cra
     const recoveredStatus = recoveredManager.getStatus();
     assert.equal(recoveredStatus.active, false);
     assert.equal(recoveredStatus.currentJobId, null);
+    assert.equal(recoveredStatus.currentPhase, null);
     assert.ok(recoveredStatus.finishedAt);
     assert.ok(recoveredStatus.completedJobsMap['batch-job-1']);
   } finally {
@@ -358,12 +427,23 @@ test('Express /api/batch-analyze/start, /status, and /cancel endpoints operate e
     const startBody = (await startRes.json()) as {
       ok: boolean;
       batchId: string;
-      status: { active: boolean; total: number };
+      status: {
+        active: boolean;
+        total: number;
+        currentPhase: string | null;
+        chunksReceived: number;
+        charsReceived: number;
+        lastHeartbeatAt: string | null;
+      };
     };
     assert.equal(startBody.ok, true);
     assert.ok(startBody.batchId.startsWith('batch-'));
     assert.equal(startBody.status.active, true);
     assert.equal(startBody.status.total, 3);
+    assert.equal(startBody.status.currentPhase, 'thinking');
+    assert.equal(typeof startBody.status.chunksReceived, 'number');
+    assert.equal(typeof startBody.status.charsReceived, 'number');
+    assert.ok(startBody.status.lastHeartbeatAt);
 
     // 3. Cancel endpoint returns ok + updated status
     const cancelRes = await fetch(`${baseUrl}/api/batch-analyze/cancel`, { method: 'POST' });

@@ -484,7 +484,7 @@ export default function App() {
         });
     };
 
-    const intervalId = window.setInterval(poll, 2500);
+    const intervalId = window.setInterval(poll, 2000);
     return () => {
       cancelled = true;
       window.clearInterval(intervalId);
@@ -864,7 +864,7 @@ export default function App() {
     try {
       const result = await cancelServerBatchAnalysis();
       applyServerBatchStatus(result.status);
-      showNotice('Cancellation requested — server worker will stop after the current job finishes.');
+      showNotice('Cancellation requested — aborting current stream and stopping batch queue.');
     } catch (err: unknown) {
       setIsCancellingBatch(false);
       if (err instanceof ApiRequestError && err.status === 401) {

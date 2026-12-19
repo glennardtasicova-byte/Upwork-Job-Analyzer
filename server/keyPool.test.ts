@@ -279,3 +279,28 @@ test('classifyGeminiKeyError preserves sanitized Google error details, redacts s
   assert.equal(mapFailureCodeToSessionStatus('transient'), 'Error');
   assert.equal(mapFailureCodeToSessionStatus('unknown'), 'Error');
 });
+
+test('executeWithKeyFailover rethrows manual AbortError / 499 cancellation immediately without failing over to backup keys', async () => {
+  const store = new KeyCooldownStore(60_000);
+  const tried: string[] = [];
+
+  await assert.rejects(
+    async () => {
+      await executeWithKeyFailover({
+        envApiKey: 'AIzaSyPrimaryKey1111',
+        backupApiKeys: ['AIzaSyBackupKey2222'],
+        cooldownStore: store,
+        runWithKey: async (key) => {
+          tried.push(key);
+          const err = new Error('Cancelled by user') as Error & { statusCode?: number };
+          err.name = 'JobAnalysisCancelledError';
+          err.statusCode = 499;
+          throw err;
+        },
+      });
+    },
+    (err: unknown) => err instanceof Error && err.name === 'JobAnalysisCancelledError'
+  );
+
+  assert.deepEqual(tried, ['AIzaSyPrimaryKey1111']);
+});

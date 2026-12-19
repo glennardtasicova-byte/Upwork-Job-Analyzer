@@ -466,11 +466,12 @@ async function startServer() {
 
   const activeConfig = getActiveModelConfig();
   const authConfig = resolveAuthGateConfig(process.env);
-  app.listen(port, '0.0.0.0', () => {
+  const httpServer = app.listen(port, '0.0.0.0', () => {
     console.log(
       `Upwork Job Fit Analyzer server listening on http://0.0.0.0:${port} | GEMINI_MODEL=${activeConfig.analysisModel} (${activeConfig.source}) | AuthGate=${authConfig.authRequired ? 'ENABLED' : 'OPEN'}`
     );
   });
+  httpServer.requestTimeout = 0;
 }
 
 const isDirectEntry =

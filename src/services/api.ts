@@ -15,8 +15,6 @@ import type {
   TestBackupKeyResult,
 } from '../types/jobs';
 
-export const SINGLE_JOB_ANALYSIS_TIMEOUT_MS = 190_000;
-
 export class ApiRequestError extends Error {
   status: number;
   allKeysExhausted: boolean;
@@ -239,48 +237,28 @@ export async function requestJobAnalysis(params: {
   job: JobRow;
   profile: CandidateProfile;
   backupApiKeys?: BackupApiKeyPayload[];
-  timeoutMs?: number;
+  signal?: AbortSignal;
 }): Promise<{
   analysis: JobAnalysis;
   keyUsed?: KeyUsedMeta;
   keyFailures: KeyFailureSummary[];
 }> {
-  const timeoutMs = params.timeoutMs ?? SINGLE_JOB_ANALYSIS_TIMEOUT_MS;
-  const controller = new AbortController();
-  const timer = setTimeout(() => {
-    controller.abort();
-  }, timeoutMs);
-
-  let response: Response;
-  try {
-    response = await fetch('/api/analyze-job', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: controller.signal,
-      body: JSON.stringify({
-        job: {
-          title: params.job.title,
-          description: params.job.description,
-          url: params.job.url,
-          budget: params.job.budget,
-          clientNotes: params.job.clientNotes,
-        },
-        profile: params.profile,
-        backupApiKeys: params.backupApiKeys ?? [],
-      }),
-    });
-  } catch (err: unknown) {
-    if (err instanceof Error && err.name === 'AbortError') {
-      const secs = Math.max(1, Math.round(timeoutMs / 1000));
-      throw new ApiRequestError(
-        `Job analysis timed out after ${secs}s. Please try again.`,
-        504
-      );
-    }
-    throw err;
-  } finally {
-    clearTimeout(timer);
-  }
+  const response = await fetch('/api/analyze-job', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    ...(params.signal ? { signal: params.signal } : {}),
+    body: JSON.stringify({
+      job: {
+        title: params.job.title,
+        description: params.job.description,
+        url: params.job.url,
+        budget: params.job.budget,
+        clientNotes: params.job.clientNotes,
+      },
+      profile: params.profile,
+      backupApiKeys: params.backupApiKeys ?? [],
+    }),
+  });
 
   const data = (await response.json().catch(() => ({}))) as {
     analysis?: JobAnalysis;

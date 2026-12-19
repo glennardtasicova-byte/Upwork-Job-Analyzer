@@ -13,9 +13,10 @@ import type {
   PriorityRankingResult,
 } from '../src/types/jobs.ts';
 import {
-  DEFAULT_ANALYZE_JOB_TIMEOUT_MS,
   analyzeSingleJob,
   formatGeminiError,
+  isAbortLikeError,
+  type AnalysisStreamProgress,
 } from './geminiService.ts';
 import { syncJobsToGlennBot } from './glennbotSyncService.ts';
 import { sanitizeSecretFromText } from './keyPool.ts';
@@ -39,7 +40,8 @@ export type BatchAnalyzeJobFn = (params: {
   job: Pick<JobRow, 'title' | 'description' | 'url' | 'budget' | 'clientNotes'>;
   profile: CandidateProfile;
   backupApiKeys?: unknown;
-  timeoutMs?: number;
+  abortSignal?: AbortSignal;
+  onProgress?: (info: AnalysisStreamProgress) => void;
 }) => Promise<{
   analysis: JobAnalysis;
   keyUsed: KeyUsedMeta;
@@ -56,7 +58,6 @@ export interface BatchQueueManagerOptions {
   concurrency?: number;
   cooldownMs?: number;
   staggerMs?: number;
-  perJobTimeoutMs?: number;
   syncEveryNCompleted?: number;
   analyzeJob?: BatchAnalyzeJobFn;
   syncJobs?: BatchSyncJobsFn;
@@ -84,6 +85,10 @@ function createEmptyBatchStatus(): BatchQueueStatus {
     currentJobId: null,
     currentJobTitle: null,
     currentJobStartedAt: null,
+    currentPhase: null,
+    chunksReceived: 0,
+    charsReceived: 0,
+    lastHeartbeatAt: null,
     startedAt: null,
     completedJobsMap: {},
     errorsMap: {},
@@ -125,7 +130,6 @@ export class BatchQueueManager {
   private readonly concurrency: number;
   private readonly cooldownMs: number;
   private readonly staggerMs: number;
-  private readonly perJobTimeoutMs: number;
   private readonly syncEveryNCompleted: number;
   private readonly analyzeJob: BatchAnalyzeJobFn;
   private readonly syncJobs: BatchSyncJobsFn;
@@ -135,6 +139,7 @@ export class BatchQueueManager {
   private activeRunPromise: Promise<void> | null = null;
   private syncChain: Promise<void> = Promise.resolve();
   private cancelWakeups = new Set<() => void>();
+  private activeAbortControllers = new Set<AbortController>();
 
   constructor(options?: BatchQueueManagerOptions) {
     this.queueFilePath =
@@ -142,7 +147,6 @@ export class BatchQueueManager {
     this.concurrency = Math.max(1, Math.min(4, options?.concurrency ?? DEFAULT_BATCH_CONCURRENCY));
     this.cooldownMs = Math.max(0, options?.cooldownMs ?? DEFAULT_BATCH_COOLDOWN_MS);
     this.staggerMs = Math.max(0, options?.staggerMs ?? DEFAULT_BATCH_STAGGER_MS);
-    this.perJobTimeoutMs = Math.max(10, options?.perJobTimeoutMs ?? DEFAULT_ANALYZE_JOB_TIMEOUT_MS);
     this.syncEveryNCompleted = Math.max(1, options?.syncEveryNCompleted ?? 2);
     this.analyzeJob = options?.analyzeJob ?? analyzeSingleJob;
     this.syncJobs = options?.syncJobs ?? syncJobsToGlennBot;
@@ -187,6 +191,10 @@ export class BatchQueueManager {
         currentJobId: null,
         currentJobTitle: null,
         currentJobStartedAt: null,
+        currentPhase: null,
+        chunksReceived: 0,
+        charsReceived: 0,
+        lastHeartbeatAt: null,
         startedAt: typeof parsed.startedAt === 'string' ? parsed.startedAt : null,
         completedJobsMap:
           parsed.completedJobsMap && typeof parsed.completedJobsMap === 'object'
@@ -233,6 +241,10 @@ export class BatchQueueManager {
         currentJobId: targetState.currentJobId,
         currentJobTitle: targetState.currentJobTitle,
         currentJobStartedAt: targetState.currentJobStartedAt,
+        currentPhase: targetState.currentPhase ?? null,
+        chunksReceived: targetState.chunksReceived ?? 0,
+        charsReceived: targetState.charsReceived ?? 0,
+        lastHeartbeatAt: targetState.lastHeartbeatAt ?? null,
         startedAt: targetState.startedAt,
         completedJobsMap: targetState.completedJobsMap,
         errorsMap: targetState.errorsMap,
@@ -266,6 +278,9 @@ export class BatchQueueManager {
       this.state.cancelled = true;
       for (const wakeup of Array.from(this.cancelWakeups)) {
         wakeup();
+      }
+      for (const controller of Array.from(this.activeAbortControllers)) {
+        controller.abort();
       }
       this.persistState();
     }
@@ -362,6 +377,10 @@ export class BatchQueueManager {
       currentJobId: firstJob.id,
       currentJobTitle: firstJob.title,
       currentJobStartedAt: startedAt,
+      currentPhase: 'thinking',
+      chunksReceived: 0,
+      charsReceived: 0,
+      lastHeartbeatAt: startedAt,
       startedAt,
       completedJobsMap: {},
       errorsMap: {},
@@ -469,15 +488,29 @@ export class BatchQueueManager {
           : 'Pending';
 
         const jobStartedAt = new Date().toISOString();
+        const jobAbortController = new AbortController();
+        this.activeAbortControllers.add(jobAbortController);
+
         inFlight.set(jobId, {
           jobId,
           title: targetJob.title,
           startedAt: jobStartedAt,
         });
+        this.state.currentPhase = 'thinking';
+        this.state.chunksReceived = 0;
+        this.state.charsReceived = 0;
+        this.state.lastHeartbeatAt = jobStartedAt;
         refreshCurrentPointers();
         this.persistState();
 
+        let lastProgressPersistMs = 0;
+        let lastPersistedPhase: 'thinking' | 'writing' | null = 'thinking';
+
         try {
+          if (this.cancelRequested) {
+            jobAbortController.abort();
+          }
+
           const result = await this.analyzeJob({
             job: {
               title: targetJob.title,
@@ -488,7 +521,24 @@ export class BatchQueueManager {
             },
             profile,
             backupApiKeys,
-            timeoutMs: this.perJobTimeoutMs,
+            abortSignal: jobAbortController.signal,
+            onProgress: (info) => {
+              this.state.currentPhase = info.phase;
+              this.state.chunksReceived = info.chunksReceived;
+              this.state.charsReceived = info.charsReceived;
+              this.state.lastHeartbeatAt = info.lastHeartbeatAt;
+
+              const nowMs = Date.now();
+              if (
+                info.chunksReceived === 1 ||
+                info.phase !== lastPersistedPhase ||
+                nowMs - lastProgressPersistMs >= 1_000
+              ) {
+                lastProgressPersistMs = nowMs;
+                lastPersistedPhase = info.phase;
+                this.persistState();
+              }
+            },
           });
 
           this.state.completedJobsMap[jobId] = result.analysis;
@@ -506,18 +556,24 @@ export class BatchQueueManager {
             triggerCloudSync();
           }
         } catch (err: unknown) {
-          const formatted = formatGeminiError(err);
-          const safeMessage = sanitizeSecretFromText(
-            formatted.message || 'Failed to analyze job.'
-          ).slice(0, 400);
+          if (this.cancelRequested || isAbortLikeError(err, jobAbortController.signal)) {
+            targetJob.status =
+              targetJob.analysis && prevStatus === 'Pending' ? 'Analyzed' : prevStatus;
+          } else {
+            const formatted = formatGeminiError(err);
+            const safeMessage = sanitizeSecretFromText(
+              formatted.message || 'Failed to analyze job.'
+            ).slice(0, 400);
 
-          this.state.errorsMap[jobId] = safeMessage;
-          this.state.failed += 1;
+            this.state.errorsMap[jobId] = safeMessage;
+            this.state.failed += 1;
 
-          targetJob.status =
-            targetJob.analysis && prevStatus === 'Pending' ? 'Analyzed' : prevStatus;
-          targetJob.errorMessage = safeMessage;
+            targetJob.status =
+              targetJob.analysis && prevStatus === 'Pending' ? 'Analyzed' : prevStatus;
+            targetJob.errorMessage = safeMessage;
+          }
         } finally {
+          this.activeAbortControllers.delete(jobAbortController);
           inFlight.delete(jobId);
           refreshCurrentPointers();
           this.persistState();
@@ -541,12 +597,17 @@ export class BatchQueueManager {
       await this.syncChain;
     } finally {
       inFlight.clear();
+      this.activeAbortControllers.clear();
       this.state.active = false;
       this.state.activeJobs = [];
       this.state.queuedJobIds = [];
       this.state.currentJobId = null;
       this.state.currentJobTitle = null;
       this.state.currentJobStartedAt = null;
+      this.state.currentPhase = null;
+      this.state.chunksReceived = 0;
+      this.state.charsReceived = 0;
+      this.state.lastHeartbeatAt = null;
       this.state.cancelled = this.cancelRequested;
       this.state.finishedAt = new Date().toISOString();
       this.persistState();

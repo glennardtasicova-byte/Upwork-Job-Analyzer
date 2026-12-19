@@ -242,11 +242,25 @@ export class KeyCooldownStore {
 }
 
 export function classifyGeminiKeyError(err: unknown): ClassifiedKeyError {
-  const e = err as { status?: number; statusCode?: number; message?: string };
+  const e = err as { name?: string; status?: number; statusCode?: number; message?: string };
   const status = e?.statusCode ?? e?.status ?? 0;
   const rawMessage = typeof e?.message === 'string' ? e.message : '';
   const lower = rawMessage.toLowerCase();
   const detail = extractReadableGoogleErrorDetail(rawMessage, MAX_ERROR_DETAIL_LENGTH);
+
+  if (
+    status === 499 ||
+    e?.name === 'AbortError' ||
+    e?.name === 'JobAnalysisCancelledError'
+  ) {
+    return {
+      code: 'unknown',
+      reason: 'Cancelled by user',
+      shouldFailover: false,
+      triggerCooldown: false,
+      httpStatus: 499,
+    };
+  }
 
   if (
     status === 429 ||
@@ -424,6 +438,16 @@ export async function executeWithKeyFailover<T>(params: {
         failures,
       };
     } catch (err: unknown) {
+      const e = err as { name?: string; status?: number; statusCode?: number };
+      if (
+        e?.statusCode === 499 ||
+        e?.status === 499 ||
+        e?.name === 'AbortError' ||
+        e?.name === 'JobAnalysisCancelledError'
+      ) {
+        throw err;
+      }
+
       const classified = classifyGeminiKeyError(err);
 
       if (classified.triggerCooldown) {
